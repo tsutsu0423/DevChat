@@ -87,6 +87,10 @@ type Client struct {
 	userID   uint
 	username string
 
+	// afterID: 再接続のとき、ブラウザがすでに表示しているメッセージの一番新しい ID（初めての接続なら 0）。
+	// Hub は登録のとき、これより新しいメッセージだけを送る
+	afterID uint
+
 	// lastChatAt: 直近でチャットを送信した時刻（レート制限用）。
 	// readPumpのgoroutineだけが読み書きするので、他のフィールドと同様に
 	// mutexなどの同期は不要（1接続につきreadPumpは1つしか動かないため）
@@ -177,8 +181,15 @@ func (h *Hub) run() {
 			// これから届くメッセージは、部屋に加えたあとの配信で届く。
 			// そのため、取りこぼしも二重に届くことも起きない
 			// （c.send はまだ空なので、詰まって送れないことはない）
+			// 再接続のとき（afterID がある）は、切れていた間のメッセージだけを送る
+			var first []byte
+			if c.afterID > 0 {
+				first = missedMessage(h.id, c.afterID)
+			} else {
+				first = historyMessage("history", h.id, 0)
+			}
 			select {
-			case c.send <- historyMessage("history", h.id, 0):
+			case c.send <- first:
 			default:
 			}
 			h.clients[c] = true
@@ -311,6 +322,37 @@ func loadHistory(roomID, beforeID uint) (msgs []WSMessage, hasMore bool) {
 func historyMessage(msgType string, roomID, beforeID uint) []byte {
 	msgs, hasMore := loadHistory(roomID, beforeID)
 	b, _ := json.Marshal(WSMessage{Type: msgType, Messages: msgs, HasMore: hasMore})
+	return b
+}
+
+// missedMessage は、再接続したブラウザに、切れていた間のメッセージ（afterID より新しいもの）を送るためのメッセージを作る。
+// 古い順に historyPageSize 件まで読み、それで全部なら type:"missed" で送る（ブラウザは下に足す）。
+// それより多いときは、全部を送ると重いので、最新の履歴を reset 付きで送る（ブラウザは表示を作り直す）
+func missedMessage(roomID, afterID uint) []byte {
+	var rows []ChatMessage
+	if err := db.Where("room_id = ? AND id > ?", roomID, afterID).
+		Order("id asc").Limit(historyPageSize + 1).Find(&rows).Error; err != nil {
+		log.Printf("切れていた間のメッセージを読めませんでした: %v", err)
+	}
+
+	if len(rows) > historyPageSize {
+		msgs, hasMore := loadHistory(roomID, 0)
+		b, _ := json.Marshal(WSMessage{Type: "history", Messages: msgs, HasMore: hasMore, Reset: true})
+		return b
+	}
+
+	msgs := make([]WSMessage, len(rows))
+	for i, m := range rows {
+		msgs[i] = WSMessage{
+			Type:      "chat",
+			ID:        m.ID,
+			Content:   m.Content,
+			UserID:    m.UserID,
+			Username:  m.Username,
+			CreatedAt: formatWireTime(m.CreatedAt),
+		}
+	}
+	b, _ := json.Marshal(WSMessage{Type: "missed", Messages: msgs})
 	return b
 }
 

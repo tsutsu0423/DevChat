@@ -38,6 +38,9 @@ type WSMessage struct {
 	// 履歴（type が "history" か "olderHistory"）で使う
 	Messages []WSMessage `json:"messages,omitempty"` // 古い順に並んだメッセージ
 	HasMore  bool        `json:"hasMore,omitempty"`  // これより古いメッセージがまだあるか
+	// 再接続したときに、切れていた間のメッセージが多すぎて取り直せなかった。
+	// ブラウザは今の表示を消して、この履歴で作り直す
+	Reset bool `json:"reset,omitempty"`
 
 	// ブラウザからの「古い履歴をください」（type が "loadOlder"）で使う。この ID より古いものを返す
 	Before uint `json:"before,omitempty"`
@@ -383,6 +386,10 @@ func main() {
 			var currentUser User
 			db.First(&currentUser, currentUserID)
 
+			// ?after=123：再接続のとき、ブラウザが「ID 123 までは表示済み」と教えてくれる。
+			// あれば、Hub はそれより新しいメッセージだけを送る。なければ（初めての接続）0 にして最新の履歴を送る
+			afterID, _ := strconv.ParseUint(c.Query("after"), 10, 64)
+
 			hub := getOrCreateHub(room.ID)
 			client := &Client{
 				hub:      hub,
@@ -390,6 +397,7 @@ func main() {
 				send:     make(chan []byte, 256),
 				userID:   currentUserID,
 				username: currentUser.Username,
+				afterID:  uint(afterID),
 			}
 
 			// ① 自分のユーザーIDをブラウザに教える（削除ボタンの表示判定に使う）
