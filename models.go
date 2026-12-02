@@ -22,7 +22,9 @@ type User struct {
 // Roomはチャットグループ（部屋）を保持するstruct
 type Room struct {
 	gorm.Model
-	Name      string `gorm:"unique"` // 部屋名（重複禁止）
+	// 部屋名。招待制で他の人の部屋は見えないので、同じ名前の部屋があってもよい
+	// （重複禁止にすると、見えない他人の部屋と同じ名前で作れず、困るうえに名前があることもわかってしまう）
+	Name      string
 	CreatedBy uint   // 作成したユーザーのID
 }
 
@@ -59,6 +61,13 @@ func init() {
 
 	// structの定義に合わせてDBテーブルを自動作成・更新
 	db.AutoMigrate(&User{}, &Room{}, &ChatMessage{}, &RoomMember{})
+
+	// 以前は部屋名を重複禁止にしていた。上の struct から unique を外しても、
+	// AutoMigrate は DB に残っている制約を消すとは限らないので、ここで消す。
+	// IF EXISTS なので、もう消えていれば何もしない
+	if err := db.Exec("ALTER TABLE rooms DROP CONSTRAINT IF EXISTS uni_rooms_name").Error; err != nil {
+		log.Printf("部屋名の重複禁止を外せませんでした: %v", err)
+	}
 
 	// 招待制にする前に作られた部屋は、メンバーの表に誰も入っていない。
 	// そのままだと作成者も入れなくなるので、作成者をメンバーとして入れておく。
