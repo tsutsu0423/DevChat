@@ -52,7 +52,8 @@
 
 ## 進捗（2026-11-25 時点）
 
-- 本番は `234f3cf` まで反映済み（2026-11-25）
+- 本番は `8a89325` まで反映済み（2026-12-02。履歴のページ分け、招待制、部屋名の重複許可を含む）
+- PC の再起動後などに Tailscale が "NoState" のままのときは、`tailscale-ipn.exe`（タスクバーのアプリ）を起動すると接続される
 
 - Docker 化が完了し、ローカルで動作確認済み（`Dockerfile`、`docker-compose.yml`、`.dockerignore`）
   - `docker compose up --build` で起動し、http://localhost:4001/register で登録、ログイン、チャットができた
