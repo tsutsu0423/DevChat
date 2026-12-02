@@ -3,6 +3,7 @@ package main
 import (
 	"log"
 	"os"
+	"time"
 
 	"github.com/joho/godotenv"
 	"gorm.io/driver/postgres"
@@ -25,6 +26,18 @@ type Room struct {
 	CreatedBy uint   // 作成したユーザーのID
 }
 
+// RoomMember は「誰がどの部屋のメンバーか」を表す（1行 = 1人の1部屋分）。
+// 部屋の一覧に出す、入室できる、の判定はこの表で行う。作成者も作成時にメンバーとして入る。
+// 同じ人を同じ部屋に2回入れないよう、(room_id, user_id) の組み合わせを一意にする。
+// gorm.Model を使わず DeletedAt を持たせないのは、外したメンバーを本当に消して、
+// あとでもう一度招待したときに一意の制約にぶつからないようにするため
+type RoomMember struct {
+	ID        uint `gorm:"primaryKey"`
+	RoomID    uint `gorm:"uniqueIndex:idx_room_members_room_user;not null"`
+	UserID    uint `gorm:"uniqueIndex:idx_room_members_room_user;index;not null"` // index：「自分が入っている部屋」を探すときに使う
+	CreatedAt time.Time
+}
+
 // ChatMessageはチャットのメッセージを保持するstruct
 type ChatMessage struct {
 	gorm.Model
@@ -45,7 +58,16 @@ func init() {
 	}
 
 	// structの定義に合わせてDBテーブルを自動作成・更新
-	db.AutoMigrate(&User{}, &Room{}, &ChatMessage{})
+	db.AutoMigrate(&User{}, &Room{}, &ChatMessage{}, &RoomMember{})
+
+	// 招待制にする前に作られた部屋は、メンバーの表に誰も入っていない。
+	// そのままだと作成者も入れなくなるので、作成者をメンバーとして入れておく。
+	// ON CONFLICT DO NOTHING：すでに入っていれば何もしない（2回目以降の起動では何も起きない）
+	if err := db.Exec(`INSERT INTO room_members (room_id, user_id, created_at)
+		SELECT id, created_by, NOW() FROM rooms WHERE deleted_at IS NULL
+		ON CONFLICT DO NOTHING`).Error; err != nil {
+		log.Printf("作成者をメンバーに入れられませんでした: %v", err)
+	}
 
 	// 履歴は「この部屋の、ID が○○より小さいメッセージを新しい順に50件」という形で読む（hub.go の loadHistory）。
 	// その検索を速くするため、「部屋ID＋ID」の順に並べた索引（インデックス）を作る。
@@ -54,4 +76,11 @@ func init() {
 	if err := db.Exec("CREATE INDEX IF NOT EXISTS idx_chat_messages_room_id_id ON chat_messages (room_id, id)").Error; err != nil {
 		log.Printf("インデックスを作れませんでした: %v", err)
 	}
+}
+
+// isMember は、そのユーザーがその部屋のメンバーかどうかを返す
+func isMember(roomID, userID uint) bool {
+	var count int64
+	db.Model(&RoomMember{}).Where("room_id = ? AND user_id = ?", roomID, userID).Count(&count)
+	return count > 0
 }
