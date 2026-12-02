@@ -198,7 +198,7 @@ GORM の `AutoMigrate` が起動時にテーブルを作ります。`room_member
 | テーブル | 主な列 | 制約 |
 |---------|-------|------|
 | `users` | `username`、`password`（bcrypt ハッシュ） | `username` は一意 |
-| `rooms` | `name`、`created_by`（ユーザー ID） | `name` は一意 |
+| `rooms` | `name`、`created_by`（ユーザー ID） | なし（招待制なので、同じ名前の部屋があってよい） |
 | `room_members` | `room_id`、`user_id`、`created_at` | (`room_id`, `user_id`) は一意。`user_id` にインデックス |
 | `chat_messages` | `content`、`user_id`、`username`、`room_id` | 履歴を速く読むためのインデックス（`room_id`, `id`） |
 
@@ -315,7 +315,6 @@ docker compose start app
 
 | 優先度 | 内容 | 場所 |
 |-------|------|------|
-| 中 | 部屋名が全体で一意なので、他の人の（見えない）部屋と同じ名前では作れない | `models.go` |
 | 低 | メンバーを外す機能と、自分から抜ける機能がない | `chat.go` |
 | 中 | WebSocket が切れても自動で再接続しない | `templates/chat.html` |
 | 低 | メッセージの DB 保存を Hub の goroutine で行っているため、DB が遅いと部屋全体が遅くなる | `hub.go` |
