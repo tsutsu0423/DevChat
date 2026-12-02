@@ -48,6 +48,14 @@ type Hub struct {
 	countReq    chan chan int
 	roomDeleted chan struct{}
 	direct      chan DirectMsg
+	kickUser    chan KickReq
+}
+
+// KickReq は「このユーザーの接続を部屋から外して」という依頼（メンバーから外した・自分で抜けたとき）。
+// 同じ人がタブを複数開いていることもあるので、接続ではなくユーザー ID で指定する
+type KickReq struct {
+	UserID uint
+	Reason string // ブラウザに出す理由（例：「この部屋のメンバーから外されました」）
 }
 
 // DirectMsg は、部屋の全員ではなく特定の1接続だけに送るメッセージ（エラーの通知など）。
@@ -105,7 +113,14 @@ func newHub(roomID uint) *Hub {
 		countReq:    make(chan chan int),
 		roomDeleted: make(chan struct{}),
 		direct:      make(chan DirectMsg),
+		kickUser:    make(chan KickReq),
 	}
+}
+
+// KickUser は、そのユーザーがこの部屋に開いている接続をすべて切る。
+// clients マップは Hub の goroutine しか触らないので、ここでもチャネルで依頼する（NotifyRoomDeleted と同じ考え方）
+func (h *Hub) KickUser(userID uint, reason string) {
+	h.kickUser <- KickReq{UserID: userID, Reason: reason}
 }
 
 // OnlineCount は現在の在室人数を安全に取得する。
@@ -191,6 +206,27 @@ func (h *Hub) run() {
 		case <-h.roomDeleted:
 			msg, _ := json.Marshal(WSMessage{Type: "roomDeleted"})
 			h.send(msg)
+
+		case req := <-h.kickUser:
+			msg, _ := json.Marshal(WSMessage{Type: "removed", Content: req.Reason})
+			kicked := false
+			for c := range h.clients {
+				if c.userID != req.UserID {
+					continue
+				}
+				// 理由を送ってから c.send を閉じる。チャネルは閉じたあとも、中に残っている分は
+				// 先に受け取れるので、writePump は理由を送り終えてから接続を閉じる
+				select {
+				case c.send <- msg:
+				default:
+				}
+				close(c.send)
+				delete(h.clients, c)
+				kicked = true
+			}
+			if kicked {
+				h.broadcastUserCount()
+			}
 
 		case dm := <-h.direct:
 			// まだ部屋にいる（c.send が close されていない）ときだけ送る。
