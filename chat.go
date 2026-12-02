@@ -53,6 +53,7 @@ type RoomView struct {
 
 // MemberView はメンバー一覧（GET /rooms/:id/members）が返す1人分の情報
 type MemberView struct {
+	ID       uint   `json:"id"` // ユーザー ID（メンバーを外すときに、どの人かを指定するのに使う）
 	Username string `json:"username"`
 	IsOwner  bool   `json:"isOwner"` // 部屋の作成者か
 }
@@ -61,6 +62,17 @@ type MemberView struct {
 // （authRequired を通ったあとのハンドラでだけ使う。ログインしていることは確認済み）
 func currentUserID(c *gin.Context) uint {
 	return sessions.Default(c).Get("userID").(uint)
+}
+
+// kickFromRoom は、そのユーザーがこの部屋に開いている接続を切る（部屋の Hub があるときだけ。
+// Hub がない＝誰もその部屋を開いたことがないので、切る接続もない）
+func kickFromRoom(roomID, userID uint, reason string) {
+	hubsMu.Lock()
+	h, ok := hubs[roomID]
+	hubsMu.Unlock()
+	if ok {
+		h.KickUser(userID, reason)
+	}
 }
 
 // roomForMember は、URL の :id の部屋を読み、ログイン中のユーザーがメンバーかを確かめる。
@@ -247,7 +259,7 @@ func main() {
 
 			members := make([]MemberView, 0, len(rows))
 			for _, r := range rows {
-				members = append(members, MemberView{Username: r.Username, IsOwner: r.UserID == room.CreatedBy})
+				members = append(members, MemberView{ID: r.UserID, Username: r.Username, IsOwner: r.UserID == room.CreatedBy})
 			}
 			c.JSON(http.StatusOK, members)
 		})
@@ -288,6 +300,56 @@ func main() {
 				return
 			}
 			c.JSON(http.StatusCreated, gin.H{"username": user.Username})
+		})
+
+		// メンバーを外す（作成者本人のみ。作成者自身は外せない）。:userID は外す人のユーザー ID
+		authorized.DELETE("/rooms/:id/members/:userID", func(c *gin.Context) {
+			room, currentUserID, ok := roomForMember(c)
+			if !ok {
+				return
+			}
+			if room.CreatedBy != currentUserID {
+				c.JSON(http.StatusForbidden, gin.H{"error": "メンバーを外せるのは部屋の作成者だけです"})
+				return
+			}
+
+			targetID, err := strconv.ParseUint(c.Param("userID"), 10, 64)
+			if err != nil {
+				c.JSON(http.StatusBadRequest, gin.H{"error": "不正なユーザーIDです"})
+				return
+			}
+			if uint(targetID) == room.CreatedBy {
+				c.JSON(http.StatusBadRequest, gin.H{"error": "作成者は外せません"})
+				return
+			}
+
+			// RowsAffected：実際に消えた行の数。0 なら、もともとメンバーではなかった
+			result := db.Where("room_id = ? AND user_id = ?", room.ID, targetID).Delete(&RoomMember{})
+			if result.RowsAffected == 0 {
+				c.JSON(http.StatusNotFound, gin.H{"error": "そのユーザーはメンバーではありません"})
+				return
+			}
+
+			// DB から消したあとで、今開いている接続も切る（順番が逆だと、切った直後に入り直せてしまう）
+			kickFromRoom(room.ID, uint(targetID), "この部屋のメンバーから外されました")
+			c.Status(http.StatusNoContent)
+		})
+
+		// 自分から部屋を抜ける（作成者は抜けられない。部屋をなくすときは削除する）
+		authorized.POST("/rooms/:id/leave", func(c *gin.Context) {
+			room, currentUserID, ok := roomForMember(c)
+			if !ok {
+				return
+			}
+			if room.CreatedBy == currentUserID {
+				c.JSON(http.StatusBadRequest, gin.H{"error": "作成者は部屋を抜けられません。不要になったら部屋を削除してください"})
+				return
+			}
+
+			db.Where("room_id = ? AND user_id = ?", room.ID, currentUserID).Delete(&RoomMember{})
+			// 自分がほかのタブでもこの部屋を開いていたら、そちらも閉じる
+			kickFromRoom(room.ID, currentUserID, "この部屋を抜けました")
+			c.Status(http.StatusNoContent)
 		})
 
 		// 部屋ごとのチャット画面（メンバーだけ）
