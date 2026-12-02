@@ -173,7 +173,7 @@ func main() {
 
 		// 部屋を新規作成する
 		authorized.POST("/rooms", func(c *gin.Context) {
-			name := c.PostForm("name")
+			name := strings.TrimSpace(c.PostForm("name")) // 前後の空白を取る（空白だけの名前を防ぐ）
 			if name == "" {
 				c.String(http.StatusBadRequest, "プロジェクト名を入力してください")
 				return
@@ -191,7 +191,9 @@ func main() {
 				return tx.Create(&RoomMember{RoomID: room.ID, UserID: currentUserID}).Error
 			})
 			if err != nil {
-				c.String(http.StatusBadRequest, "そのプロジェクト名は既に使用されています")
+				// 部屋名の重複は許しているので、ここに来るのは DB の不調などのとき
+				log.Printf("部屋を作成できませんでした: %v", err)
+				c.String(http.StatusInternalServerError, "プロジェクトを作成できませんでした。もう一度お試しください")
 				return
 			}
 
