@@ -7,11 +7,13 @@ import (
 	"net/http"
 	"os"
 	"strconv"
+	"strings"
 
 	"github.com/gin-contrib/sessions"
 	"github.com/gin-contrib/sessions/cookie"
 	"github.com/gin-gonic/gin"
 	"github.com/gorilla/websocket"
+	"gorm.io/gorm"
 )
 
 // BroadcastMsg はHubのbroadcastチャンネルで運ぶデータ
@@ -47,6 +49,38 @@ type RoomView struct {
 	Name        string `json:"name"`
 	OnlineCount int    `json:"onlineCount"`
 	IsOwner     bool   `json:"isOwner"` // 自分が作成した部屋か（削除ボタンの表示判定に使う）
+}
+
+// MemberView はメンバー一覧（GET /rooms/:id/members）が返す1人分の情報
+type MemberView struct {
+	Username string `json:"username"`
+	IsOwner  bool   `json:"isOwner"` // 部屋の作成者か
+}
+
+// currentUserID は、ログイン中のユーザーの ID をセッションから取り出す
+// （authRequired を通ったあとのハンドラでだけ使う。ログインしていることは確認済み）
+func currentUserID(c *gin.Context) uint {
+	return sessions.Default(c).Get("userID").(uint)
+}
+
+// roomForMember は、URL の :id の部屋を読み、ログイン中のユーザーがメンバーかを確かめる。
+// メンバーでなければ、部屋が存在していても「見つかりません」と返す
+// （「403 権限がありません」と返すと、その ID の部屋があることが他人にわかってしまうため）。
+// ok が false のときは、エラーの返事をもう書いてあるので、呼び出し側はそのまま return する
+func roomForMember(c *gin.Context) (room Room, userID uint, ok bool) {
+	roomID, err := strconv.ParseUint(c.Param("id"), 10, 64)
+	if err != nil {
+		c.String(http.StatusBadRequest, "不正な部屋IDです")
+		return room, 0, false
+	}
+
+	userID = currentUserID(c)
+	db.First(&room, roomID)
+	if room.ID == 0 || !isMember(room.ID, userID) {
+		c.String(http.StatusNotFound, "部屋が見つかりません")
+		return room, userID, false
+	}
+	return room, userID, true
 }
 
 func main() {
@@ -100,13 +134,18 @@ func main() {
 			http.ServeFile(c.Writer, c.Request, "templates/home.html")
 		})
 
-		// 部屋一覧をJSONで返す（home.htmlのJSがfetchする）
+		// 部屋一覧をJSONで返す（home.htmlのJSがfetchする）。
+		// 自分がメンバーの部屋（自分で作った部屋と、招待された部屋）だけを返す
 		authorized.GET("/rooms", func(c *gin.Context) {
-			var rooms []Room
-			db.Order("created_at asc").Find(&rooms)
+			currentUserID := currentUserID(c)
 
-			session := sessions.Default(c)
-			currentUserID := session.Get("userID").(uint)
+			// JOIN：rooms の各行に、room_members の「同じ部屋の行」をつなげる。
+			// そのうち user_id が自分の行だけを残すと、自分がメンバーの部屋だけになる
+			var rooms []Room
+			db.Joins("JOIN room_members ON room_members.room_id = rooms.id").
+				Where("room_members.user_id = ?", currentUserID).
+				Order("rooms.created_at asc").
+				Find(&rooms)
 
 			views := make([]RoomView, 0, len(rooms))
 			for _, room := range rooms {
@@ -140,11 +179,18 @@ func main() {
 				return
 			}
 
-			session := sessions.Default(c)
-			currentUserID := session.Get("userID").(uint)
+			currentUserID := currentUserID(c)
 
-			result := db.Create(&Room{Name: name, CreatedBy: currentUserID})
-			if result.Error != nil {
+			// 部屋の作成と、作成者をメンバーに入れるのを「両方成功するか、両方なかったことにするか」にする
+			// （トランザクション）。部屋だけできて作成者がメンバーにいないと、誰も入れない部屋が残るため
+			err := db.Transaction(func(tx *gorm.DB) error {
+				room := Room{Name: name, CreatedBy: currentUserID}
+				if err := tx.Create(&room).Error; err != nil {
+					return err
+				}
+				return tx.Create(&RoomMember{RoomID: room.ID, UserID: currentUserID}).Error
+			})
+			if err != nil {
 				c.String(http.StatusBadRequest, "そのプロジェクト名は既に使用されています")
 				return
 			}
@@ -154,21 +200,10 @@ func main() {
 
 		// 部屋を削除する（作成者本人のみ）
 		authorized.DELETE("/rooms/:id", func(c *gin.Context) {
-			roomID, err := strconv.ParseUint(c.Param("id"), 10, 64)
-			if err != nil {
-				c.String(http.StatusBadRequest, "不正な部屋IDです")
+			room, currentUserID, ok := roomForMember(c)
+			if !ok {
 				return
 			}
-
-			var room Room
-			db.First(&room, roomID)
-			if room.ID == 0 {
-				c.String(http.StatusNotFound, "部屋が見つかりません")
-				return
-			}
-
-			session := sessions.Default(c)
-			currentUserID := session.Get("userID").(uint)
 			if room.CreatedBy != currentUserID {
 				c.String(http.StatusForbidden, "この部屋を削除できるのは作成者だけです")
 				return
@@ -184,41 +219,93 @@ func main() {
 			}
 
 			db.Where("room_id = ?", room.ID).Delete(&ChatMessage{})
+			db.Where("room_id = ?", room.ID).Delete(&RoomMember{})
 			db.Delete(&room)
 
 			c.Status(http.StatusNoContent)
 		})
 
-		// 部屋ごとのチャット画面
-		authorized.GET("/rooms/:id", func(c *gin.Context) {
-			roomID, err := strconv.ParseUint(c.Param("id"), 10, 64)
-			if err != nil {
-				c.String(http.StatusBadRequest, "不正な部屋IDです")
+		// 部屋のメンバー一覧（メンバーなら誰でも見られる）。作成者を先頭に、入った順に並べる
+		authorized.GET("/rooms/:id/members", func(c *gin.Context) {
+			room, _, ok := roomForMember(c)
+			if !ok {
 				return
 			}
 
-			var room Room
-			db.First(&room, roomID)
-			if room.ID == 0 {
-				c.String(http.StatusNotFound, "部屋が見つかりません")
-				return
+			var rows []struct {
+				UserID   uint
+				Username string
 			}
+			db.Table("room_members").
+				Select("users.id AS user_id, users.username").
+				Joins("JOIN users ON users.id = room_members.user_id").
+				Where("room_members.room_id = ?", room.ID).
+				Order("room_members.created_at asc").
+				Scan(&rows)
 
-			c.HTML(http.StatusOK, "chat.html", gin.H{"RoomName": room.Name})
+			members := make([]MemberView, 0, len(rows))
+			for _, r := range rows {
+				members = append(members, MemberView{Username: r.Username, IsOwner: r.UserID == room.CreatedBy})
+			}
+			c.JSON(http.StatusOK, members)
 		})
 
-		// 部屋ごとのWebSocket接続
-		authorized.GET("/rooms/:id/ws", func(c *gin.Context) {
-			roomID, err := strconv.ParseUint(c.Param("id"), 10, 64)
-			if err != nil {
-				c.String(http.StatusBadRequest, "不正な部屋IDです")
+		// メンバーを招待する（作成者本人のみ）。ユーザー名で相手を指定する。
+		// 招待された人は、次にプロジェクト一覧を読み込んだときにこの部屋が出て、入室できるようになる。
+		// 返事は JSON（成功：{"username": ...}、失敗：{"error": "理由"}）
+		authorized.POST("/rooms/:id/members", func(c *gin.Context) {
+			room, currentUserID, ok := roomForMember(c)
+			if !ok {
+				return
+			}
+			if room.CreatedBy != currentUserID {
+				c.JSON(http.StatusForbidden, gin.H{"error": "招待できるのは部屋の作成者だけです"})
 				return
 			}
 
-			var room Room
-			db.First(&room, roomID)
-			if room.ID == 0 {
-				c.String(http.StatusNotFound, "部屋が見つかりません")
+			username := strings.TrimSpace(c.PostForm("username"))
+			if username == "" {
+				c.JSON(http.StatusBadRequest, gin.H{"error": "ユーザー名を入力してください"})
+				return
+			}
+
+			var user User
+			db.Where("username = ?", username).First(&user)
+			if user.ID == 0 {
+				c.JSON(http.StatusNotFound, gin.H{"error": "「" + username + "」というユーザーはいません"})
+				return
+			}
+			if isMember(room.ID, user.ID) {
+				c.JSON(http.StatusConflict, gin.H{"error": user.Username + " さんはもうメンバーです"})
+				return
+			}
+
+			if err := db.Create(&RoomMember{RoomID: room.ID, UserID: user.ID}).Error; err != nil {
+				// 同時に2回招待したときなど。一意の制約に当たって失敗する
+				c.JSON(http.StatusConflict, gin.H{"error": "招待できませんでした。もう一度お試しください"})
+				return
+			}
+			c.JSON(http.StatusCreated, gin.H{"username": user.Username})
+		})
+
+		// 部屋ごとのチャット画面（メンバーだけ）
+		authorized.GET("/rooms/:id", func(c *gin.Context) {
+			room, currentUserID, ok := roomForMember(c)
+			if !ok {
+				return
+			}
+
+			c.HTML(http.StatusOK, "chat.html", gin.H{
+				"RoomName": room.Name,
+				"IsOwner":  room.CreatedBy == currentUserID, // 作成者にだけ招待の入力欄を出す
+			})
+		})
+
+		// 部屋ごとのWebSocket接続（メンバーだけ）。
+		// 画面（/rooms/:id）で確かめていても、WebSocket の URL は直接たたけるので、ここでも必ず確かめる
+		authorized.GET("/rooms/:id/ws", func(c *gin.Context) {
+			room, currentUserID, ok := roomForMember(c)
+			if !ok {
 				return
 			}
 
@@ -227,11 +314,6 @@ func main() {
 				log.Printf("Failed to set websocket upgrade: %+v\n", err)
 				return
 			}
-
-			// セッションからログイン中のユーザーIDを取得
-			// このIDを使って「自分のメッセージかどうか」を判定する
-			session := sessions.Default(c)
-			currentUserID := session.Get("userID").(uint)
 
 			// DBからユーザー名を取得（メッセージに添えて表示するため）
 			var currentUser User
