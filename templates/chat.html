@@ -6,8 +6,8 @@
     <title>{{.RoomName}} | DevChat</title>
     <!-- ?v= は版の番号。番号を変えると、ブラウザは「別のファイル」とみなして必ず読み直す
          （以前の版の CSS を覚えているブラウザでも、新しい CSS が使われるようにするため） -->
-    <link rel="stylesheet" href="/static/css/base.css?v=2" />
-    <link rel="stylesheet" href="/static/css/chat.css?v=2" />
+    <link rel="stylesheet" href="/static/css/base.css?v=3" />
+    <link rel="stylesheet" href="/static/css/chat.css?v=3" />
   </head>
 
   <body>
@@ -18,6 +18,7 @@
         <h1 class="room-title" title="{{.RoomName}}">{{.RoomName}}</h1>
         <div class="header-right">
           <span id="online-count">--人</span>
+          <button type="button" id="members-btn" class="header-btn">メンバー</button>
           <form method="POST" action="/logout" class="logout-form">
             <button type="submit">ログアウト</button>
           </form>
@@ -35,6 +36,29 @@
         <button type="submit" id="send-btn" aria-label="送信">➤</button>
       </form>
     </div>
+
+    <!-- メンバー一覧と招待。<dialog> はブラウザに最初からある「小さな画面」の部品で、
+         showModal() で開くと後ろが暗くなり、Esc キーで閉じられる -->
+    <dialog id="members-dialog" aria-labelledby="members-title">
+      <div class="dialog-head">
+        <h2 id="members-title">メンバー</h2>
+        <button type="button" id="members-close" class="dialog-close" aria-label="閉じる">×</button>
+      </div>
+
+      <ul id="member-list"></ul>
+
+      <!-- 招待できるのは作成者だけなので、作成者にだけ入力欄を出す（サーバー側でも必ず確かめている） -->
+      {{if .IsOwner}}
+      <form id="invite-form" class="invite-form">
+        <label for="invite-username">ユーザー名で招待</label>
+        <div class="invite-row">
+          <input type="text" id="invite-username" placeholder="招待する人のユーザー名" autocomplete="off" required />
+          <button type="submit">招待</button>
+        </div>
+        <p id="invite-result" role="status"></p>
+      </form>
+      {{end}}
+    </dialog>
 
     <script>
       // 今開いているページのパス（例: /rooms/3）に "/ws" を足すだけで
@@ -367,6 +391,77 @@
           ws.send(JSON.stringify({ type: "stopTyping" }));
         }, 2000);
       });
+
+      // ---- メンバー一覧と招待 ----
+      var membersDialog = document.getElementById("members-dialog");
+      var memberList = document.getElementById("member-list");
+      // この画面の URL（例: /rooms/3）に /members を足すと、この部屋のメンバーの API になる
+      var membersURL = window.location.pathname + "/members";
+
+      // メンバー一覧をサーバーから読んで表示する
+      function loadMembers() {
+        fetch(membersURL)
+          .then(function (res) {
+            return res.json();
+          })
+          .then(function (members) {
+            memberList.innerHTML = "";
+            members.forEach(function (m) {
+              var li = document.createElement("li");
+              li.innerText = m.username; // innerText なので、名前に < などがあってもタグとして動かない
+              if (m.isOwner) {
+                var badge = document.createElement("span");
+                badge.className = "owner-badge";
+                badge.innerText = "作成者";
+                li.appendChild(badge);
+              }
+              memberList.appendChild(li);
+            });
+          });
+      }
+
+      document.getElementById("members-btn").addEventListener("click", function () {
+        loadMembers(); // 開くたびに読み直す（他の人が招待した分も出るように）
+        membersDialog.showModal();
+      });
+      document.getElementById("members-close").addEventListener("click", function () {
+        membersDialog.close();
+      });
+
+      // 招待の入力欄は作成者にしかないので、あるときだけ動きを付ける
+      var inviteForm = document.getElementById("invite-form");
+      if (inviteForm) {
+        var inviteInput = document.getElementById("invite-username");
+        var inviteResult = document.getElementById("invite-result");
+
+        inviteForm.addEventListener("submit", function (e) {
+          e.preventDefault(); // ページを読み込み直さないようにする
+          var body = new URLSearchParams({ username: inviteInput.value });
+
+          fetch(membersURL, { method: "POST", body: body })
+            .then(function (res) {
+              // 成功でも失敗でも、中身は JSON。res.ok（200番台か）と一緒に次へ渡す
+              return res.json().then(function (data) {
+                return { ok: res.ok, data: data };
+              });
+            })
+            .then(function (r) {
+              if (r.ok) {
+                inviteResult.className = "ok";
+                inviteResult.innerText = r.data.username + " さんを招待しました";
+                inviteInput.value = "";
+                loadMembers();
+              } else {
+                inviteResult.className = "error";
+                inviteResult.innerText = r.data.error || "招待できませんでした";
+              }
+            })
+            .catch(function () {
+              inviteResult.className = "error";
+              inviteResult.innerText = "通信に失敗しました";
+            });
+        });
+      }
 
       // 送信ボタン（フォームの submit）
       document.getElementById("composer").addEventListener("submit", function (e) {
