@@ -396,3 +396,50 @@ form#composer {
 #invite-result.error {
   color: var(--danger);
 }
+
+.member-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* 「外す」ボタン（作成者の画面だけに出る） */
+.member-remove {
+  padding: 2px 10px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: none;
+  color: var(--danger);
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.member-remove:hover {
+  background: var(--danger-bg);
+}
+
+/* 「この部屋を抜ける」ボタン（作成者以外に出る） */
+.leave-room-btn {
+  width: 100%;
+  padding: 8px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: none;
+  color: var(--danger);
+  font: inherit;
+  font-size: 14px;
+  cursor: pointer;
+}
+
+.leave-room-btn:hover {
+  background: var(--danger-bg);
+}
+
+.members-error {
+  min-height: 0;
+  margin: 8px 0 0;
+  color: var(--danger);
+  font-size: 12px;
+}
