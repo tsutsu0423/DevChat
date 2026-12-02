@@ -6,11 +6,12 @@
     <title>{{.RoomName}} | DevChat</title>
     <!-- ?v= は版の番号。番号を変えると、ブラウザは「別のファイル」とみなして必ず読み直す
          （以前の版の CSS を覚えているブラウザでも、新しい CSS が使われるようにするため） -->
-    <link rel="stylesheet" href="/static/css/base.css?v=3" />
-    <link rel="stylesheet" href="/static/css/chat.css?v=3" />
+    <link rel="stylesheet" href="/static/css/base.css?v=4" />
+    <link rel="stylesheet" href="/static/css/chat.css?v=4" />
   </head>
 
-  <body>
+  <!-- data-is-owner：自分がこの部屋の作成者か（"true" か "false"）。JavaScript が読む -->
+  <body data-is-owner="{{.IsOwner}}">
     <div class="app">
       <header>
         <!-- 見出し（h1）は「このページは何か」を表すので、戻るリンクとは分けてプロジェクト名を入れる -->
@@ -57,7 +58,11 @@
         </div>
         <p id="invite-result" role="status"></p>
       </form>
+      {{else}}
+      <!-- 作成者以外は、自分から抜けられる（作成者は抜けられないので出さない） -->
+      <button type="button" id="leave-btn" class="leave-room-btn">この部屋を抜ける</button>
       {{end}}
+      <p id="members-error" class="members-error" role="status"></p>
     </dialog>
 
     <script>
@@ -291,6 +296,12 @@
           // サーバーが受け付けなかったときの理由（文字数オーバー、連投など）
           showNotice(data.content);
 
+        } else if (data.type === "removed") {
+          // メンバーから外された、または（別のタブで）自分から抜けた → ホームへ戻す
+          ws.close();
+          if (!leaving) alert(data.content);
+          location.href = "/";
+
         } else if (data.type === "roomDeleted") {
           // 作成者がこの部屋を削除した → 全員をホームへ戻す
           alert("この部屋は削除されました");
@@ -397,6 +408,10 @@
       var memberList = document.getElementById("member-list");
       // この画面の URL（例: /rooms/3）に /members を足すと、この部屋のメンバーの API になる
       var membersURL = window.location.pathname + "/members";
+      var membersError = document.getElementById("members-error");
+      // 自分がこの部屋の作成者か（body の data-is-owner 属性から読む。属性の値は文字列なので "true" と比べる）。
+      // ボタンを出すかどうかに使うだけで、外せるかどうかはサーバーが必ず確かめている
+      var IS_OWNER = document.body.dataset.isOwner === "true";
 
       // メンバー一覧をサーバーから読んで表示する
       function loadMembers() {
@@ -408,16 +423,65 @@
             memberList.innerHTML = "";
             members.forEach(function (m) {
               var li = document.createElement("li");
-              li.innerText = m.username; // innerText なので、名前に < などがあってもタグとして動かない
+              var name = document.createElement("span");
+              name.className = "member-name";
+              name.innerText = m.username; // innerText なので、名前に < などがあってもタグとして動かない
+              li.appendChild(name);
               if (m.isOwner) {
                 var badge = document.createElement("span");
                 badge.className = "owner-badge";
                 badge.innerText = "作成者";
                 li.appendChild(badge);
+              } else if (IS_OWNER) {
+                // 作成者の画面では、作成者以外のメンバーに「外す」ボタンを付ける
+                var removeBtn = document.createElement("button");
+                removeBtn.type = "button";
+                removeBtn.className = "member-remove";
+                removeBtn.innerText = "外す";
+                removeBtn.onclick = function () {
+                  removeMember(m.id, m.username);
+                };
+                li.appendChild(removeBtn);
               }
               memberList.appendChild(li);
             });
           });
+      }
+
+      // メンバーを外す（作成者だけ）
+      function removeMember(userID, username) {
+        if (!confirm(username + " さんをこの部屋から外しますか？")) return;
+        membersError.innerText = "";
+        fetch(membersURL + "/" + userID, { method: "DELETE" }).then(function (res) {
+          if (res.ok) {
+            loadMembers();
+          } else {
+            res.json().then(function (data) {
+              membersError.innerText = data.error || "外せませんでした";
+            });
+          }
+        });
+      }
+
+      // 自分から抜けた途中で、サーバーから「抜けました」（removed）が届いても、
+      // お知らせを二重に出さないための目印
+      var leaving = false;
+      var leaveBtn = document.getElementById("leave-btn");
+      if (leaveBtn) {
+        leaveBtn.addEventListener("click", function () {
+          if (!confirm("この部屋を抜けますか？もう一度入るには、作成者に招待してもらう必要があります。")) return;
+          leaving = true;
+          fetch(window.location.pathname + "/leave", { method: "POST" }).then(function (res) {
+            if (res.ok) {
+              location.href = "/";
+            } else {
+              leaving = false;
+              res.json().then(function (data) {
+                membersError.innerText = data.error || "抜けられませんでした";
+              });
+            }
+          });
+        });
       }
 
       document.getElementById("members-btn").addEventListener("click", function () {
