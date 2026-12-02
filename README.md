@@ -8,6 +8,7 @@ Go 製のリアルタイムチャットアプリケーションです。部屋�
 
 - ユーザー登録、ログイン、ログアウト（bcrypt でパスワードをハッシュ化し、Cookie セッションで管理）
 - 部屋の作成、一覧表示（在室人数つき）、削除（作成者のみ）
+- 招待制の部屋：一覧に出て入室できるのはメンバーだけ。作成者がユーザー名で招待する
 - 部屋ごとのリアルタイムチャット（WebSocket）
 - チャット履歴の保存と、入室時の履歴表示
 - 自分のメッセージの削除
@@ -157,16 +158,18 @@ docker compose logs -f app
 |---------|------|------|------|
 | GET / POST | `/register` | ユーザー登録 | 不要 |
 | GET / POST | `/login` | ログイン | 不要 |
-| GET / POST | `/logout` | ログアウト | 不要 |
+| POST | `/logout` | ログアウト | 不要 |
 | GET | `/static/*` | CSS | 不要 |
 | GET | `/` | ホーム（部屋一覧） | 必要 |
-| GET | `/rooms` | 部屋一覧を JSON で返す（ホームが5秒ごとに取得する） | 必要 |
-| POST | `/rooms` | 部屋を作成する | 必要 |
-| DELETE | `/rooms/:id` | 部屋を削除する（作成者のみ） | 必要 |
-| GET | `/rooms/:id` | 部屋のチャット画面 | 必要 |
-| GET | `/rooms/:id/ws` | 部屋の WebSocket | 必要 |
+| GET | `/rooms` | 自分がメンバーの部屋の一覧を JSON で返す（ホームが5秒ごとに取得する） | 必要 |
+| POST | `/rooms` | 部屋を作成する（作成者は自動でメンバーになる） | 必要 |
+| DELETE | `/rooms/:id` | 部屋を削除する（作成者のみ） | メンバー |
+| GET | `/rooms/:id` | 部屋のチャット画面 | メンバー |
+| GET | `/rooms/:id/ws` | 部屋の WebSocket | メンバー |
+| GET | `/rooms/:id/members` | メンバー一覧を JSON で返す | メンバー |
+| POST | `/rooms/:id/members` | ユーザー名でメンバーを招待する（作成者のみ） | メンバー |
 
-未ログインで認証が必要なページに来た場合は `/login` にリダイレクトします。
+未ログインで認証が必要なページに来た場合は `/login` にリダイレクトします。「メンバー」の欄のパスは、部屋のメンバーでなければ、部屋があっても 404 を返します（部屋があることを他人に知られないため）。
 
 ## WebSocket のメッセージ
 
@@ -190,12 +193,13 @@ docker compose logs -f app
 
 ## データモデル
 
-GORM の `AutoMigrate` が起動時にテーブルを作ります。どのテーブルにも `gorm.Model` の `id`、`created_at`、`updated_at`、`deleted_at` が付きます（削除は論理削除です）。
+GORM の `AutoMigrate` が起動時にテーブルを作ります。`room_members` 以外のテーブルには `gorm.Model` の `id`、`created_at`、`updated_at`、`deleted_at` が付きます（削除は論理削除です）。`room_members` は、外したメンバーを再び招待できるよう、行を本当に消します。
 
 | テーブル | 主な列 | 制約 |
 |---------|-------|------|
 | `users` | `username`、`password`（bcrypt ハッシュ） | `username` は一意 |
 | `rooms` | `name`、`created_by`（ユーザー ID） | `name` は一意 |
+| `room_members` | `room_id`、`user_id`、`created_at` | (`room_id`, `user_id`) は一意。`user_id` にインデックス |
 | `chat_messages` | `content`、`user_id`、`username`、`room_id` | 履歴を速く読むためのインデックス（`room_id`, `id`） |
 
 ## 並行処理の設計
@@ -302,7 +306,8 @@ docker compose start app
 |------|------|
 | パスワード | bcrypt でハッシュ化して保存 |
 | セッション Cookie | 署名付き（改ざん防止）。`Secure`、`HttpOnly`、`SameSite=Lax` を付けている。暗号化はしていない（中身はユーザー ID だけ） |
-| WebSocket | HTTPS のページでは `wss://` で接続する |
+| WebSocket | HTTPS のページでは `wss://` で接続する。接続時にも部屋のメンバーかを確かめる |
+| 部屋の権限 | 画面、WebSocket、API のすべてで、サーバー側でメンバーか・作成者かを確かめる |
 | 秘密情報 | `.env` を Git とイメージの両方から除外している |
 | コンテナ | distroless イメージを使い、`nonroot` ユーザーで実行している |
 
@@ -310,7 +315,8 @@ docker compose start app
 
 | 優先度 | 内容 | 場所 |
 |-------|------|------|
-| 高 | 部屋にメンバーの区別がなく、ログインした全員がすべての部屋に入れる | `chat.go`、`models.go` |
+| 中 | 部屋名が全体で一意なので、他の人の（見えない）部屋と同じ名前では作れない | `models.go` |
+| 低 | メンバーを外す機能と、自分から抜ける機能がない | `chat.go` |
 | 中 | WebSocket が切れても自動で再接続しない | `templates/chat.html` |
 | 低 | メッセージの DB 保存を Hub の goroutine で行っているため、DB が遅いと部屋全体が遅くなる | `hub.go` |
 
