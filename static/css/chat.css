@@ -443,3 +443,14 @@ form#composer {
   color: var(--danger);
   font-size: 12px;
 }
+
+/* 接続が切れて再接続を待っている間（chat.html の setConnected が offline を付ける） */
+#online-count.offline::before {
+  background: #f0a020; /* 緑の丸をオレンジにする */
+}
+
+/* 切れている間は送信ボタンを押せないので、薄くして押せないことがわかるようにする */
+#send-btn:disabled {
+  background: var(--muted);
+  cursor: not-allowed;
+}

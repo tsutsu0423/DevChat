@@ -6,8 +6,8 @@
     <title>{{.RoomName}} | DevChat</title>
     <!-- ?v= は版の番号。番号を変えると、ブラウザは「別のファイル」とみなして必ず読み直す
          （以前の版の CSS を覚えているブラウザでも、新しい CSS が使われるようにするため） -->
-    <link rel="stylesheet" href="/static/css/base.css?v=4" />
-    <link rel="stylesheet" href="/static/css/chat.css?v=4" />
+    <link rel="stylesheet" href="/static/css/base.css?v=5" />
+    <link rel="stylesheet" href="/static/css/chat.css?v=5" />
   </head>
 
   <!-- data-is-owner：自分がこの部屋の作成者か（"true" か "false"）。JavaScript が読む -->
@@ -66,10 +66,112 @@
     </dialog>
 
     <script>
+      // ---- WebSocket の接続と自動再接続 ----
       // 今開いているページのパス（例: /rooms/3）に "/ws" を足すだけで
       // そのままそのルーム専用のWebSocketエンドポイント（/rooms/3/ws）になる
       var wsScheme = window.location.protocol === "https:" ? "wss://" : "ws://";
-      var ws = new WebSocket(wsScheme + window.location.host + window.location.pathname + "/ws");
+      var wsURL = wsScheme + window.location.host + window.location.pathname + "/ws";
+      var ws = null;
+
+      // 自分から閉じた（ページを離れた、外された、部屋が消えた）ときは true にして、再接続しない
+      var closedOnPurpose = false;
+      // 何回続けて再接続に失敗したか（待つ時間を決めるのに使う。つながったら 0 に戻す）
+      var reconnectAttempts = 0;
+      var reconnectTimer = null;
+      // 画面に出ているメッセージの中で一番新しい ID。再接続のときに「ここまでは表示済み」とサーバーに伝える
+      var newestID = 0;
+
+      function connect() {
+        clearTimeout(reconnectTimer);
+        // 2回目以降の接続では ?after= を付けて、切れていた間のメッセージだけを送ってもらう
+        var url = newestID > 0 ? wsURL + "?after=" + newestID : wsURL;
+        var opened = false;
+        ws = new WebSocket(url);
+
+        ws.onopen = function () {
+          opened = true;
+          reconnectAttempts = 0;
+          setConnected(true);
+        };
+
+        ws.onmessage = handleMessage;
+
+        ws.onclose = function () {
+          if (closedOnPurpose) return;
+          setConnected(false);
+          if (opened) {
+            // つながっていた接続が切れた（スリープ、Wi-Fi の切り替え、サーバーの更新など）
+            scheduleReconnect();
+          } else {
+            // つなぐこと自体に失敗した。サーバーが止まっているだけか、
+            // そもそも入れなくなった（外された、部屋が消えた、ログインが切れた）のかを確かめる
+            checkAccessThenReconnect();
+          }
+        };
+      }
+
+      // 待つ時間を 1秒 → 2秒 → 4秒 … と倍に延ばし、30秒で頭打ちにする（指数バックオフ）。
+      // サーバーが止まっている間に、短い間隔で何度もつなぎにいかないようにするため。
+      // さらに 0.5〜1倍のばらつきを掛けて、サーバーが戻った瞬間に全員が同時につなぎ直して、
+      // また負荷で落ちる、ということが起きにくいようにする
+      function scheduleReconnect() {
+        var base = Math.min(30000, 1000 * Math.pow(2, reconnectAttempts));
+        var delay = base * (0.5 + Math.random() * 0.5);
+        reconnectAttempts++;
+        clearTimeout(reconnectTimer);
+        reconnectTimer = setTimeout(connect, delay);
+      }
+
+      // この部屋の画面をもう一度取りに行って、入れる状態かを確かめる
+      function checkAccessThenReconnect() {
+        fetch(window.location.pathname, { method: "GET" })
+          .then(function (res) {
+            if (res.redirected && res.url.indexOf("/login") !== -1) {
+              // ログインが切れていた（認証のミドルウェアが /login に転送した）
+              closedOnPurpose = true;
+              location.href = "/login";
+            } else if (res.status === 404) {
+              // メンバーから外された、または部屋が削除された
+              closedOnPurpose = true;
+              alert("この部屋に入れなくなりました");
+              location.href = "/";
+            } else {
+              scheduleReconnect(); // 入れるはずなので、サーバーが戻るのを待ってつなぎ直す
+            }
+          })
+          .catch(function () {
+            scheduleReconnect(); // サーバーに届かない（止まっている、ネットが切れている）
+          });
+      }
+
+      // つながっているかどうかを画面に出す。切れている間は送信ボタンを押せなくする
+      function setConnected(connected) {
+        var countEl = document.getElementById("online-count");
+        countEl.classList.toggle("offline", !connected);
+        if (!connected) {
+          countEl.innerText = "再接続中…";
+          // 切れている間は「入力中」の知らせが届かないので、残っている表示を消しておく
+          typingUsers = {};
+          updateTypingIndicator();
+        }
+        document.getElementById("send-btn").disabled = !connected;
+      }
+
+      // つながっているときだけ送る（切れている間に send を呼ぶとエラーになるため）
+      function wsSend(obj) {
+        if (!ws || ws.readyState !== WebSocket.OPEN) return false;
+        ws.send(JSON.stringify(obj));
+        return true;
+      }
+
+      // ネットが戻ったら、待ち時間を待たずにすぐつなぎ直す
+      window.addEventListener("online", function () {
+        if (closedOnPurpose) return;
+        if (!ws || ws.readyState === WebSocket.CLOSED) {
+          reconnectAttempts = 0;
+          connect();
+        }
+      });
 
       // ページ遷移・タブを閉じる・戻る操作など、このページを離れるあらゆる
       // タイミングで明示的にWebSocketを閉じる。
@@ -77,7 +179,9 @@
       // ブラウザや状況によってはすぐに閉じられず、サーバー側の在室人数が
       // 減らないままになることがあるため、ここで確実に閉じておく。
       window.addEventListener("pagehide", function () {
-        ws.close();
+        closedOnPurpose = true;
+        clearTimeout(reconnectTimer);
+        if (ws) ws.close();
       });
 
       // 自分のユーザーID（サーバーから "me" メッセージで受け取って保存する）
@@ -165,7 +269,7 @@
           btn.innerText = "削除";
           btn.onclick = function () {
             // 削除リクエストをJSON形式でサーバーに送る
-            ws.send(JSON.stringify({ type: "delete", id: id }));
+            wsSend({ type: "delete", id: id });
           };
           row.appendChild(btn);
         }
@@ -188,6 +292,7 @@
         messagesEl.appendChild(createMessageEl(m));
         if (follow) scrollToBottom();
         if (oldestID === 0) oldestID = m.id;
+        if (m.id > newestID) newestID = m.id;
       }
 
       // 履歴（古い順に並んだ複数のメッセージ）を、まとめて1つの「入れ物」に作る。
@@ -216,8 +321,18 @@
 
       // 入室したときの履歴：一番下に入れて、最新が見える位置にする
       function showHistory(data) {
-        messagesEl.appendChild(buildFragment(data.messages || []));
+        var messages = data.messages || [];
+        if (data.reset) {
+          // 再接続したが、切れていた間のメッセージが多すぎた → 今の表示を消して最新の履歴で作り直す
+          messagesEl.innerHTML = "";
+          oldestID = 0;
+          newestID = 0;
+        }
+        messagesEl.appendChild(buildFragment(messages));
         scrollToBottom();
+        if (messages.length > 0) {
+          newestID = Math.max(newestID, messages[messages.length - 1].id); // 古い順なので、最後が一番新しい
+        }
         afterHistory(data);
       }
 
@@ -235,8 +350,8 @@
       // もっと古い履歴をサーバーに頼む
       function loadOlder() {
         if (!hasMoreHistory || loadingOlder || oldestID === 0) return;
+        if (!wsSend({ type: "loadOlder", before: oldestID })) return; // 切れている間は頼まない
         loadingOlder = true;
-        ws.send(JSON.stringify({ type: "loadOlder", before: oldestID }));
         // 返事が来なかったとき（通信の不調など）に、ずっと「読み込み中」のままにならないよう、
         // 5秒たったらもう一度頼めるようにする
         clearTimeout(loadingOlderTimer);
@@ -250,8 +365,8 @@
         if (messagesEl.scrollTop < 80) loadOlder();
       });
 
-      // サーバーからメッセージが届いた時の処理
-      ws.onmessage = function (msg) {
+      // サーバーからメッセージが届いた時の処理（connect の中で ws.onmessage に設定する）
+      function handleMessage(msg) {
         var data = JSON.parse(msg.data);
 
         if (data.type === "me") {
@@ -276,6 +391,10 @@
           // 上にスクロールして頼んだ、古い履歴
           showOlderHistory(data);
 
+        } else if (data.type === "missed") {
+          // 再接続したときの、切れていた間のメッセージ（古い順）。下に足していく
+          (data.messages || []).forEach(appendMessage);
+
         } else if (data.type === "typing") {
           // 自分自身のタイピングは表示しない
           if (data.userID !== currentUserID) {
@@ -298,17 +417,19 @@
 
         } else if (data.type === "removed") {
           // メンバーから外された、または（別のタブで）自分から抜けた → ホームへ戻す
+          closedOnPurpose = true; // 再接続しない
           ws.close();
           if (!leaving) alert(data.content);
           location.href = "/";
 
         } else if (data.type === "roomDeleted") {
           // 作成者がこの部屋を削除した → 全員をホームへ戻す
+          closedOnPurpose = true; // 再接続しない
           alert("この部屋は削除されました");
           ws.close();
           location.href = "/";
         }
-      };
+      }
 
       var text = document.getElementById("text");
       var noticeEl = document.getElementById("composer-notice");
@@ -355,6 +476,12 @@
         // 空白や改行だけなら送らない
         if (content.trim() === "") return;
 
+        // 接続が切れている間は送らない（入力した文は消さずに残すので、つながってから送り直せる）
+        if (!ws || ws.readyState !== WebSocket.OPEN) {
+          showNotice("接続が切れています。再接続してから送ってください");
+          return;
+        }
+
         // Array.from で1文字ずつに分けて数える（.length だと絵文字を2文字と数えてしまう）
         if (Array.from(content).length > MAX_MESSAGE_LEN) {
           showNotice("メッセージは" + MAX_MESSAGE_LEN + "文字以内にしてください");
@@ -370,8 +497,8 @@
 
         // 送信したら即座に stopTyping → タイマーが残っていてもキャンセル
         clearTimeout(typingTimer);
-        ws.send(JSON.stringify({ type: "stopTyping" }));
-        ws.send(JSON.stringify({ type: "chat", content: content }));
+        wsSend({ type: "stopTyping" });
+        wsSend({ type: "chat", content: content });
         text.value = "";
         resizeComposer();
       }
@@ -393,13 +520,13 @@
         resizeComposer();
 
         // typing を送信（サーバーが全員に中継する）
-        ws.send(JSON.stringify({ type: "typing" }));
+        wsSend({ type: "typing" });
 
         // 既存タイマーをリセットして2秒後に stopTyping を送る
         // キーを打ち続ける限りタイマーは延長され、止まったら2秒後に発火する
         clearTimeout(typingTimer);
         typingTimer = setTimeout(function () {
-          ws.send(JSON.stringify({ type: "stopTyping" }));
+          wsSend({ type: "stopTyping" });
         }, 2000);
       });
 
@@ -532,6 +659,9 @@
         e.preventDefault(); // ページを読み込み直さないようにする
         sendMessage();
       });
+
+      // 使う関数や変数をすべて用意し終えてから、最初の接続を始める
+      connect();
     </script>
   </body>
 </html>
