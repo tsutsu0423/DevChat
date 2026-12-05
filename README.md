@@ -14,6 +14,7 @@ Go 製のリアルタイムチャットアプリケーションです。部屋�
 - 自分のメッセージの削除
 - タイピングインジケーター
 - 在室一覧の表示（誰が今この部屋を開いているか。メンバー一覧にも在室の印を付ける）
+- 状況ステータス（作業中、詰まり中、休憩、仮眠中と、いまやっていることの一行。どのくらい続いているかも出す）。在室の帯の自分の名前を押して変える。部屋ごとに保存し、不在のあいだもメンバー一覧から見える
 - 連投対策のレート制限（1接続あたり 0.5 秒に1通）
 - 部屋が削除されたとき、在室中のユーザーをホームに戻す通知
 
@@ -184,7 +185,7 @@ docker compose logs -f app
 | サーバー → ブラウザ | `olderHistory` | `loadOlder` への返事。形は `history` と同じ |
 | サーバー → ブラウザ | `missed` | 再接続（`/rooms/:id/ws?after=<表示済みの一番新しいID>`）したときの、切れていた間のメッセージ（古い順）。50件を超えていたら、代わりに `reset: true` 付きの `history` を送り、ブラウザは表示を作り直す |
 | サーバー → ブラウザ | `chat` | 新しいメッセージ（ID、本文、送信者、投稿時刻。時刻は RFC 3339 の UTC） |
-| サーバー → ブラウザ | `presence` | 在室一覧（`users`：id と username）と人数（`count`）。人数はユーザーの人数で、同じ人がタブを複数開いていても1人。入退室のたびに全員に送る |
+| サーバー → ブラウザ | `presence` | 在室一覧（`users`：id、username と、状況を設定していれば status、statusText、statusAt）と人数（`count`）。人数はユーザーの人数で、同じ人がタブを複数開いていても1人。入退室と状況の変更のたびに全員に送る |
 | サーバー → ブラウザ | `typing` / `stopTyping` | だれが入力中か |
 | サーバー → ブラウザ | `delete` | 削除されたメッセージの ID |
 | サーバー → ブラウザ | `error` | 送信を受け付けなかった理由（文字数オーバー、連投）。本人にだけ送る |
@@ -194,6 +195,7 @@ docker compose logs -f app
 | ブラウザ → サーバー | `delete` | 削除したいメッセージの ID |
 | ブラウザ → サーバー | `typing` / `stopTyping` | 入力の開始と終了 |
 | ブラウザ → サーバー | `loadOlder` | 上にスクロールしたときに送る。`before` の ID より古いメッセージを50件ください |
+| ブラウザ → サーバー | `setStatus` | 自分の状況を変える。`status` は working / stuck / break / sleep（空なら「なし」）、`content` はいまやっていること（50文字まで）。1接続あたり1秒に1回まで |
 
 ## データモデル
 
@@ -203,7 +205,7 @@ GORM の `AutoMigrate` が起動時にテーブルを作ります。`room_member
 |---------|-------|------|
 | `users` | `username`、`password`（bcrypt ハッシュ） | `username` は一意 |
 | `rooms` | `name`、`created_by`（ユーザー ID） | なし（招待制なので、同じ名前の部屋があってよい） |
-| `room_members` | `room_id`、`user_id`、`created_at` | (`room_id`, `user_id`) は一意。`user_id` にインデックス |
+| `room_members` | `room_id`、`user_id`、`created_at`、`status`、`status_text`、`status_at` | (`room_id`, `user_id`) は一意。`user_id` にインデックス |
 | `chat_messages` | `content`、`user_id`、`username`、`room_id` | 履歴を速く読むためのインデックス（`room_id`, `id`） |
 
 ## 並行処理の設計
@@ -325,6 +327,6 @@ docker compose start app
 
 ## 今後の予定
 
-- 状況ステータス、詰まり（ブロッカー）ボード、締切カウントダウンとフェーズ表示、不在中の会話の要約（Amazon Bedrock）
+- 詰まり（ブロッカー）ボード、締切カウントダウンとフェーズ表示、不在中の会話の要約（Amazon Bedrock）
 - GitHub Webhook 連携（push、PR、CI の通知を部屋に流す）
 - 部屋一覧のリアルタイム化（今は5秒ごとのポーリング）
