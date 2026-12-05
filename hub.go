@@ -64,6 +64,7 @@ type Hub struct {
 	direct      chan DirectMsg
 	kickUser    chan KickReq
 	statusReq   chan StatusReq
+	idleReq     chan IdleReq
 
 	// statuses: ユーザー ID → 状況ステータス。在室一覧に状況を付けて送るために、DB の内容を覚えておく。
 	// 入室したときに DB から読み、変えるときは DB とここを両方書き換える（Hub の goroutine だけが読み書きする）
@@ -93,6 +94,13 @@ type StatusReq struct {
 	UserID uint
 	Status string
 	Text   string
+}
+
+// IdleReq は「この接続（タブ）の人が、PC を操作していない／また操作し始めた」という知らせ。
+// ブラウザの Idle Detection API（使う人が許可したときだけ動く）が気づいて送ってくる
+type IdleReq struct {
+	Client *Client
+	Idle   bool
 }
 
 // DirectMsg は、部屋の全員ではなく特定の1接続だけに送るメッセージ（エラーの通知など）。
@@ -128,6 +136,12 @@ type Client struct {
 	// Hub は登録のとき、これより新しいメッセージだけを送る
 	afterID uint
 
+	// idle: この接続の人が PC を操作していない（離席中）か。Hub の goroutine だけが読み書きする。
+	// DB には保存しない（今そこにいるかどうかの一時的な情報なので、接続が切れたら消えてよい）
+	idle bool
+	// lastIdleSent: readPump が最後に Hub へ伝えた離席の状態（同じ知らせが続いたら Hub に渡さない）。readPump だけが触る
+	lastIdleSent bool
+
 	// lastStatusAt: 直近で状況を変えた時刻（レート制限用。lastChatAt と同じく readPump だけが触る）
 	lastStatusAt time.Time
 
@@ -159,6 +173,7 @@ func newHub(roomID uint) *Hub {
 		direct:      make(chan DirectMsg),
 		kickUser:    make(chan KickReq),
 		statusReq:   make(chan StatusReq),
+		idleReq:     make(chan IdleReq),
 		statuses:    make(map[uint]UserStatus),
 	}
 }
@@ -268,6 +283,13 @@ func (h *Hub) run() {
 		case req := <-h.statusReq:
 			h.handleStatus(req)
 
+		case req := <-h.idleReq:
+			// まだ部屋にいる接続で、状態が変わったときだけ在室一覧を送り直す
+			if _, ok := h.clients[req.Client]; ok && req.Client.idle != req.Idle {
+				req.Client.idle = req.Idle
+				h.presenceChanged = true
+			}
+
 		case req := <-h.kickUser:
 			// メンバーから外れて DB の行（状況も）が消えたので、覚えている状況も忘れる。
 			// もう一度招待されたら、入室したときに新しい行から読み直す
@@ -332,6 +354,9 @@ type PresenceUser struct {
 	Status     string `json:"status,omitempty"`
 	StatusText string `json:"statusText,omitempty"`
 	StatusAt   string `json:"statusAt,omitempty"` // 今の状況になった時刻（RFC 3339 の UTC）
+
+	// 離席中か（PC をしばらく操作していない）。同じ人がタブを複数開いているときは、全部のタブが離席中のときだけ true
+	Idle bool `json:"idle,omitempty"`
 }
 
 // presentUsers は、今この部屋にいるユーザーの一覧を返す。
@@ -339,12 +364,17 @@ type PresenceUser struct {
 // 並びは名前順にして、人が出入りしても並びがころころ変わらないようにする
 func (h *Hub) presentUsers() []PresenceUser {
 	names := make(map[uint]string)
+	// active: その人の接続のうち、1つでも離席中でないものがあるか（1つでも使っていれば、その人は席にいる）
+	active := make(map[uint]bool)
 	for c := range h.clients {
 		names[c.userID] = c.username
+		if !c.idle {
+			active[c.userID] = true
+		}
 	}
 	users := make([]PresenceUser, 0, len(names))
 	for id, name := range names {
-		u := PresenceUser{ID: id, Username: name}
+		u := PresenceUser{ID: id, Username: name, Idle: !active[id]}
 		if st := h.statuses[id]; st.Status != "" {
 			u.Status = st.Status
 			u.StatusText = st.Text
@@ -599,6 +629,14 @@ func (c *Client) readPump() {
 			}
 			msg := historyMessage("olderHistory", c.hub.id, incoming.Before)
 			c.hub.direct <- DirectMsg{Client: c, Msg: msg}
+		case "idle", "active":
+			// 離席した／戻った。同じ知らせが続いたときは Hub に渡さない（部屋全体を待たせないため）
+			idle := incoming.Type == "idle"
+			if idle == c.lastIdleSent {
+				continue
+			}
+			c.lastIdleSent = idle
+			c.hub.idleReq <- IdleReq{Client: c, Idle: idle}
 		case "setStatus":
 			// 状況の変更。チャットと同じく、ブラウザの確認は外せるので、サーバーでも中身を確かめる
 			if incoming.Status != "" && !statusLabels[incoming.Status] {
