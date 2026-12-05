@@ -30,7 +30,20 @@ const (
 	maxFrameBytes = 32 * 1024
 	// historyPageSize: 履歴を1回に送る件数（入室したとき、上にスクロールしたとき）
 	historyPageSize = 50
+	// maxStatusTextLen: 状況の「いまやっていること」の最大文字数（chat.html の maxlength と同じ値にする）
+	maxStatusTextLen = 50
+	// statusMinInterval: 1接続から状況の変更を受け付ける最短間隔（連打で DB への書き込みと全員への配信が続かないように）
+	statusMinInterval = 1 * time.Second
 )
+
+// statusLabels は、状況ステータスとして受け付ける値（画面に出す名前は chat.html の STATUS_LABELS）。
+// ここにない値は受け付けない。空文字は「状況なし」に戻すとき
+var statusLabels = map[string]bool{
+	"working": true, // 作業中
+	"stuck":   true, // 詰まり中
+	"break":   true, // 休憩
+	"sleep":   true, // 仮眠中
+}
 
 // Hub は「1つのチャットルーム」を表す。
 // このHubの中身（clientsマップ）はrun()を動かしているgoroutine以外は
@@ -50,6 +63,11 @@ type Hub struct {
 	roomDeleted chan struct{}
 	direct      chan DirectMsg
 	kickUser    chan KickReq
+	statusReq   chan StatusReq
+
+	// statuses: ユーザー ID → 状況ステータス。在室一覧に状況を付けて送るために、DB の内容を覚えておく。
+	// 入室したときに DB から読み、変えるときは DB とここを両方書き換える（Hub の goroutine だけが読み書きする）
+	statuses map[uint]UserStatus
 
 	// presenceChanged: 在室者が変わった目印。run() が1つのイベントを処理し終えたら、
 	// これが立っていれば在室一覧を全員に送る（Hub の goroutine だけが読み書きする）
@@ -61,6 +79,20 @@ type Hub struct {
 type KickReq struct {
 	UserID uint
 	Reason string // ブラウザに出す理由（例：「この部屋のメンバーから外されました」）
+}
+
+// UserStatus は1人分の状況ステータス（DB では room_members の status、status_text、status_at）
+type UserStatus struct {
+	Status string    // working / stuck / break / sleep。空なら未設定
+	Text   string    // いまやっていることの一行
+	At     time.Time // 今の状況になった時刻
+}
+
+// StatusReq は「状況をこう変えたい」という依頼（readPump で中身を確かめてから Hub に渡す）
+type StatusReq struct {
+	UserID uint
+	Status string
+	Text   string
 }
 
 // DirectMsg は、部屋の全員ではなく特定の1接続だけに送るメッセージ（エラーの通知など）。
@@ -96,6 +128,9 @@ type Client struct {
 	// Hub は登録のとき、これより新しいメッセージだけを送る
 	afterID uint
 
+	// lastStatusAt: 直近で状況を変えた時刻（レート制限用。lastChatAt と同じく readPump だけが触る）
+	lastStatusAt time.Time
+
 	// lastChatAt: 直近でチャットを送信した時刻（レート制限用）。
 	// readPumpのgoroutineだけが読み書きするので、他のフィールドと同様に
 	// mutexなどの同期は不要（1接続につきreadPumpは1つしか動かないため）
@@ -123,6 +158,8 @@ func newHub(roomID uint) *Hub {
 		roomDeleted: make(chan struct{}),
 		direct:      make(chan DirectMsg),
 		kickUser:    make(chan KickReq),
+		statusReq:   make(chan StatusReq),
+		statuses:    make(map[uint]UserStatus),
 	}
 }
 
@@ -197,6 +234,10 @@ func (h *Hub) run() {
 			case c.send <- first:
 			default:
 			}
+			// 在室一覧に状況を付けるため、まだ覚えていなければ DB から読む
+			if _, ok := h.statuses[c.userID]; !ok {
+				h.statuses[c.userID] = loadStatus(h.id, c.userID)
+			}
 			h.clients[c] = true
 			h.presenceChanged = true
 
@@ -224,7 +265,13 @@ func (h *Hub) run() {
 			msg, _ := json.Marshal(WSMessage{Type: "roomDeleted"})
 			h.send(msg)
 
+		case req := <-h.statusReq:
+			h.handleStatus(req)
+
 		case req := <-h.kickUser:
+			// メンバーから外れて DB の行（状況も）が消えたので、覚えている状況も忘れる。
+			// もう一度招待されたら、入室したときに新しい行から読み直す
+			delete(h.statuses, req.UserID)
 			msg, _ := json.Marshal(WSMessage{Type: "removed", Content: req.Reason})
 			for c := range h.clients {
 				if c.userID != req.UserID {
@@ -280,6 +327,11 @@ func (h *Hub) send(msg []byte) {
 type PresenceUser struct {
 	ID       uint   `json:"id"`
 	Username string `json:"username"`
+
+	// 状況ステータス（未設定なら空なので、JSON には入らない）
+	Status     string `json:"status,omitempty"`
+	StatusText string `json:"statusText,omitempty"`
+	StatusAt   string `json:"statusAt,omitempty"` // 今の状況になった時刻（RFC 3339 の UTC）
 }
 
 // presentUsers は、今この部屋にいるユーザーの一覧を返す。
@@ -292,7 +344,13 @@ func (h *Hub) presentUsers() []PresenceUser {
 	}
 	users := make([]PresenceUser, 0, len(names))
 	for id, name := range names {
-		users = append(users, PresenceUser{ID: id, Username: name})
+		u := PresenceUser{ID: id, Username: name}
+		if st := h.statuses[id]; st.Status != "" {
+			u.Status = st.Status
+			u.StatusText = st.Text
+			u.StatusAt = formatWireTime(st.At)
+		}
+		users = append(users, u)
 	}
 	sort.Slice(users, func(i, j int) bool { return users[i].Username < users[j].Username })
 	return users
@@ -303,6 +361,54 @@ func (h *Hub) broadcastPresence() {
 	users := h.presentUsers()
 	msg, _ := json.Marshal(WSMessage{Type: "presence", Users: users, Count: len(users)})
 	h.send(msg)
+}
+
+// loadStatus は、DB からその人のこの部屋での状況を読む
+func loadStatus(roomID, userID uint) UserStatus {
+	var m RoomMember
+	if err := db.Where("room_id = ? AND user_id = ?", roomID, userID).First(&m).Error; err != nil {
+		return UserStatus{}
+	}
+	st := UserStatus{Status: m.Status, Text: m.StatusText}
+	if m.StatusAt != nil {
+		st.At = *m.StatusAt
+	}
+	return st
+}
+
+// handleStatus は状況を DB に保存し、在室一覧を送り直す（届いた状況は在室一覧の中で全員に届く）。
+// メッセージの保存（handleChat）と同じく Hub の goroutine で行うので、
+// 同じ人が2つのタブからほぼ同時に変えても、DB と statuses の中身が食い違わない
+func (h *Hub) handleStatus(req StatusReq) {
+	now := time.Now()
+	at := now
+	// 状況の種類が同じまま一行だけ書き直したときは、始まった時刻を引き継ぐ
+	// （「詰まり中」のまま内容を書き足しても、詰まっている時間が0分に戻らないように）
+	if prev := h.statuses[req.UserID]; prev.Status != "" && prev.Status == req.Status {
+		at = prev.At
+	}
+
+	var atCol *time.Time
+	if req.Status != "" {
+		atCol = &at
+	}
+	res := db.Model(&RoomMember{}).
+		Where("room_id = ? AND user_id = ?", h.id, req.UserID).
+		Updates(map[string]interface{}{"status": req.Status, "status_text": req.Text, "status_at": atCol})
+	if res.Error != nil {
+		log.Printf("状況を保存できませんでした: %v", res.Error)
+		return
+	}
+	if res.RowsAffected == 0 {
+		return // もうメンバーではない（外された直後など）
+	}
+
+	if req.Status == "" {
+		h.statuses[req.UserID] = UserStatus{}
+	} else {
+		h.statuses[req.UserID] = UserStatus{Status: req.Status, Text: req.Text, At: at}
+	}
+	h.presenceChanged = true
 }
 
 // formatWireTime はブラウザに送る時刻を、タイムゾーン付きの形式（RFC 3339。例：2026-11-24T16:03:42Z）にする。
@@ -493,6 +599,26 @@ func (c *Client) readPump() {
 			}
 			msg := historyMessage("olderHistory", c.hub.id, incoming.Before)
 			c.hub.direct <- DirectMsg{Client: c, Msg: msg}
+		case "setStatus":
+			// 状況の変更。チャットと同じく、ブラウザの確認は外せるので、サーバーでも中身を確かめる
+			if incoming.Status != "" && !statusLabels[incoming.Status] {
+				continue // 知らない値は黙って無視する（普通の画面からは送られてこない）
+			}
+			// 一行なので、改行は空白にしてから前後の空白を取る
+			text := strings.TrimSpace(strings.NewReplacer("\r\n", " ", "\n", " ", "\r", " ").Replace(incoming.Content))
+			if utf8.RuneCountInString(text) > maxStatusTextLen {
+				c.notify(fmt.Sprintf("いまやっていることは%d文字以内にしてください", maxStatusTextLen))
+				continue
+			}
+			if incoming.Status == "" {
+				text = "" // 「状況なし」に戻すときは、一行も消す
+			}
+			if time.Since(c.lastStatusAt) < statusMinInterval {
+				c.notify("状況の変更が速すぎます。少し待ってから変えてください")
+				continue
+			}
+			c.lastStatusAt = time.Now()
+			c.hub.statusReq <- StatusReq{UserID: c.userID, Status: incoming.Status, Text: text}
 		}
 	}
 }

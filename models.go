@@ -38,6 +38,12 @@ type RoomMember struct {
 	RoomID    uint `gorm:"uniqueIndex:idx_room_members_room_user;not null"`
 	UserID    uint `gorm:"uniqueIndex:idx_room_members_room_user;index;not null"` // index：「自分が入っている部屋」を探すときに使う
 	CreatedAt time.Time
+
+	// 状況ステータス。部屋ごとに持つ（同じ人でも、プロジェクトAでは作業中、Bでは休憩、ということがあるため）。
+	// 部屋を閉じても残るので、不在の人の「仮眠中」なども他のメンバーから見える
+	Status     string     `gorm:"not null;default:''"` // working / stuck / break / sleep。空なら未設定（hub.go の statusLabels）
+	StatusText string     `gorm:"not null;default:''"` // いまやっていることの一行
+	StatusAt   *time.Time // 今の状況になった時刻（「詰まり中 25分」のように、どのくらい続いているかを出すため）。未設定なら nil
 }
 
 // ChatMessageはチャットのメッセージを保持するstruct

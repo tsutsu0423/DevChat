@@ -8,6 +8,7 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/gin-contrib/sessions"
 	"github.com/gin-contrib/sessions/cookie"
@@ -47,6 +48,9 @@ type WSMessage struct {
 
 	// ブラウザからの「古い履歴をください」（type が "loadOlder"）で使う。この ID より古いものを返す
 	Before uint `json:"before,omitempty"`
+
+	// ブラウザからの「状況を変えたい」（type が "setStatus"）で使う。いまやっていることの一行は Content に入れる
+	Status string `json:"status,omitempty"`
 }
 
 // RoomView はホーム画面（/rooms）がJSONで返す部屋1件分の情報
@@ -62,6 +66,11 @@ type MemberView struct {
 	ID       uint   `json:"id"` // ユーザー ID（メンバーを外すときに、どの人かを指定するのに使う）
 	Username string `json:"username"`
 	IsOwner  bool   `json:"isOwner"` // 部屋の作成者か
+
+	// 状況ステータス（在室していない人の分も見られるように、メンバー一覧にも入れる）
+	Status     string `json:"status,omitempty"`
+	StatusText string `json:"statusText,omitempty"`
+	StatusAt   string `json:"statusAt,omitempty"`
 }
 
 // currentUserID は、ログイン中のユーザーの ID をセッションから取り出す
@@ -253,11 +262,14 @@ func main() {
 			}
 
 			var rows []struct {
-				UserID   uint
-				Username string
+				UserID     uint
+				Username   string
+				Status     string
+				StatusText string
+				StatusAt   *time.Time
 			}
 			db.Table("room_members").
-				Select("users.id AS user_id, users.username").
+				Select("users.id AS user_id, users.username, room_members.status, room_members.status_text, room_members.status_at").
 				Joins("JOIN users ON users.id = room_members.user_id").
 				Where("room_members.room_id = ?", room.ID).
 				Order("room_members.created_at asc").
@@ -265,7 +277,12 @@ func main() {
 
 			members := make([]MemberView, 0, len(rows))
 			for _, r := range rows {
-				members = append(members, MemberView{ID: r.UserID, Username: r.Username, IsOwner: r.UserID == room.CreatedBy})
+				m := MemberView{ID: r.UserID, Username: r.Username, IsOwner: r.UserID == room.CreatedBy,
+					Status: r.Status, StatusText: r.StatusText}
+				if r.StatusAt != nil && r.Status != "" {
+					m.StatusAt = formatWireTime(*r.StatusAt)
+				}
+				members = append(members, m)
 			}
 			c.JSON(http.StatusOK, members)
 		})
