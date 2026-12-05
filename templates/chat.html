@@ -7,7 +7,7 @@
     <!-- ?v= は版の番号。番号を変えると、ブラウザは「別のファイル」とみなして必ず読み直す
          （以前の版の CSS を覚えているブラウザでも、新しい CSS が使われるようにするため） -->
     <link rel="stylesheet" href="/static/css/base.css?v=6" />
-    <link rel="stylesheet" href="/static/css/chat.css?v=8" />
+    <link rel="stylesheet" href="/static/css/chat.css?v=9" />
   </head>
 
   <!-- data-is-owner：自分がこの部屋の作成者か（"true" か "false"）。JavaScript が読む -->
@@ -282,6 +282,25 @@
 
       // メッセージ1件分の要素を作る（画面にはまだ入れない）
       // m: サーバーから届いたメッセージ { id, content, userID, username, createdAt }
+      // ---- 人ごとの名前の色 ----
+      // ユーザー ID から色を1つ決める（同じ人は、どの画面でもいつも同じ色になる）。
+      // どれも白と帯の灰色の背景で、読みやすさの基準（コントラスト比 4.5 以上）を満たす濃さにしている。
+      // 赤は「エラー」「詰まり中」と紛らわしいので使わない。青緑や藍色は、青や緑と見分けにくかったので外した
+      // （青、緑、紫、オレンジ、ピンク、茶の6色）
+      var NAME_COLORS = ["#1f6fb2", "#1a7343", "#7b3fa0", "#a35100", "#b8336a", "#6d4c41"];
+      function nameColor(userID) {
+        return NAME_COLORS[userID % NAME_COLORS.length];
+      }
+
+      // 名前の部品を作る（太字で、その人の色）
+      function createNameEl(userID, text) {
+        var el = document.createElement("span");
+        el.className = "user-name";
+        el.style.color = nameColor(userID);
+        el.innerText = text; // innerText なので、名前に < などがあってもタグとして動かない
+        return el;
+      }
+
       function createMessageEl(m) {
         var id = m.id;
         var isMine = m.userID === currentUserID;
@@ -292,7 +311,17 @@
 
         var meta = document.createElement("div");
         meta.className = "meta";
-        meta.innerText = (isMine ? "自分" : m.username) + " ・ " + formatTime(m.createdAt);
+        // 名前（太字・人ごとの色）と時刻（今までどおり薄いグレー）を分けて、名前が目に入るようにする。
+        // 自分のメッセージは右に寄っていて見分けられるので、「自分」は色を付けず濃い文字にする
+        if (isMine) {
+          var me = document.createElement("span");
+          me.className = "user-name";
+          me.innerText = "自分";
+          meta.appendChild(me);
+        } else {
+          meta.appendChild(createNameEl(m.userID, m.username));
+        }
+        meta.appendChild(document.createTextNode(" ・ " + formatTime(m.createdAt)));
         div.appendChild(meta);
 
         var row = document.createElement("div");
@@ -647,9 +676,8 @@
           }
           chip.appendChild(createStatusDot(u.status));
 
-          var name = document.createElement("span");
-          name.innerText = isMe ? u.username + "（自分）" : u.username; // innerText なので、名前に < などがあってもタグとして動かない
-          chip.appendChild(name);
+          // 名前はチャットと同じ色にして、帯とチャットで同じ人だとわかるようにする
+          chip.appendChild(createNameEl(u.id, isMe ? u.username + "（自分）" : u.username));
 
           var summary = statusSummary(u);
           if (summary) {
@@ -830,9 +858,7 @@
           }) || m;
           var nameBox = document.createElement("span");
           nameBox.className = "member-name";
-          var name = document.createElement("span");
-          name.innerText = m.username; // innerText なので、名前に < などがあってもタグとして動かない
-          nameBox.appendChild(name);
+          nameBox.appendChild(createNameEl(m.id, m.username));
           var summary = statusSummary(info);
           if (summary) {
             var st = document.createElement("span");

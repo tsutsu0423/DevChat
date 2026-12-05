@@ -143,6 +143,19 @@ header a:hover {
   margin: 0 4px 3px;
 }
 
+/* 名前は太字で、時刻（薄いグレー）より少し大きく、濃くする。色は人ごとに chat.html の nameColor で付ける */
+.meta .user-name {
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--text); /* 色が付いていないとき（「自分」）は濃い文字 */
+}
+
+/* 在室の帯とメンバー一覧の名前も、チャットと同じく太字にする */
+.presence-chip .user-name,
+.member-name .user-name {
+  font-weight: 600;
+}
+
 .bubble-row {
   display: flex;
   align-items: center;
