@@ -7,7 +7,7 @@
     <!-- ?v= は版の番号。番号を変えると、ブラウザは「別のファイル」とみなして必ず読み直す
          （以前の版の CSS を覚えているブラウザでも、新しい CSS が使われるようにするため） -->
     <link rel="stylesheet" href="/static/css/base.css?v=6" />
-    <link rel="stylesheet" href="/static/css/chat.css?v=6" />
+    <link rel="stylesheet" href="/static/css/chat.css?v=7" />
   </head>
 
   <!-- data-is-owner：自分がこの部屋の作成者か（"true" か "false"）。JavaScript が読む -->
@@ -66,6 +66,29 @@
       <button type="button" id="leave-btn" class="leave-room-btn">この部屋を抜ける</button>
       {{end}}
       <p id="members-error" class="members-error" role="status"></p>
+    </dialog>
+
+    <!-- 自分の状況を変えるダイアログ（在室の帯の、自分の名前を押すと開く） -->
+    <dialog id="status-dialog" aria-labelledby="status-title">
+      <div class="dialog-head">
+        <h2 id="status-title">自分の状況</h2>
+        <button type="button" id="status-close" class="dialog-close" aria-label="閉じる">×</button>
+      </div>
+      <form id="status-form">
+        <!-- 状況の選択肢。押したボタンに selected を付け、保存のときにその data-status を送る -->
+        <div class="status-options" role="group" aria-label="状況">
+          <button type="button" data-status="working"><span class="status-dot" data-status="working"></span>作業中</button>
+          <button type="button" data-status="stuck"><span class="status-dot" data-status="stuck"></span>詰まり中</button>
+          <button type="button" data-status="break"><span class="status-dot" data-status="break"></span>休憩</button>
+          <button type="button" data-status="sleep"><span class="status-dot" data-status="sleep"></span>仮眠中</button>
+          <button type="button" data-status=""><span class="status-dot"></span>なし</button>
+        </div>
+        <label for="status-text" class="status-text-label">いまやっていること（50文字まで）</label>
+        <!-- maxlength は hub.go の maxStatusTextLen と同じ値にする -->
+        <input type="text" id="status-text" maxlength="50" autocomplete="off" placeholder="例：ログイン画面と API をつなぐ" />
+        <p id="status-error" class="members-error" role="status"></p>
+        <button type="submit" class="status-save">保存</button>
+      </form>
     </dialog>
 
     <script>
@@ -563,16 +586,119 @@
         });
       }
 
-      // ヘッダーの下の帯に、在室中の人を「● 名前」の形で並べる
+      // ---- 状況ステータス ----
+      // サーバーの値（hub.go の statusLabels）と、画面に出す名前の対応
+      var STATUS_LABELS = { working: "作業中", stuck: "詰まり中", break: "休憩", sleep: "仮眠中" };
+
+      // 今の状況になってからの時間を「25分」「2時間5分」の形にする（1分未満は「たった今」）
+      function formatElapsed(iso) {
+        if (!iso) return "";
+        var minutes = Math.floor((Date.now() - new Date(iso).getTime()) / 60000);
+        if (minutes < 1) return "たった今";
+        if (minutes < 60) return minutes + "分";
+        var hours = Math.floor(minutes / 60);
+        return hours + "時間" + (minutes % 60 > 0 ? (minutes % 60) + "分" : "");
+      }
+
+      // 「詰まり中 25分 · ログイン画面と API をつなぐ」のような1行の説明を作る（未設定なら空）
+      function statusSummary(u) {
+        if (!u.status) return "";
+        var s = STATUS_LABELS[u.status] + " " + formatElapsed(u.statusAt);
+        if (u.statusText) s += " · " + u.statusText;
+        return s;
+      }
+
+      // 状況の色の丸を作る（色は chat.css の .status-dot[data-status=...]）
+      function createStatusDot(status) {
+        var dot = document.createElement("span");
+        dot.className = "status-dot";
+        if (status) dot.dataset.status = status;
+        return dot;
+      }
+
+      // ヘッダーの下の帯に、在室中の人を「● 名前 状況」の形で並べる。
+      // 自分の分はボタンにして、押すと状況を変えるダイアログが開く
       function renderPresence() {
         presenceBar.innerHTML = "";
         presentUsers.forEach(function (u) {
-          var chip = document.createElement("span");
-          chip.className = "presence-chip";
-          chip.innerText = u.id === currentUserID ? u.username + "（自分）" : u.username;
+          var isMe = u.id === currentUserID;
+          var chip = document.createElement(isMe ? "button" : "span");
+          chip.className = "presence-chip" + (isMe ? " mine" : "");
+          if (isMe) {
+            chip.type = "button";
+            chip.onclick = openStatusDialog;
+          }
+          chip.appendChild(createStatusDot(u.status));
+
+          var name = document.createElement("span");
+          name.innerText = isMe ? u.username + "（自分）" : u.username; // innerText なので、名前に < などがあってもタグとして動かない
+          chip.appendChild(name);
+
+          var summary = statusSummary(u);
+          if (summary) {
+            var st = document.createElement("span");
+            st.className = "presence-status";
+            st.innerText = summary;
+            chip.appendChild(st);
+          } else if (isMe) {
+            var hint = document.createElement("span");
+            hint.className = "presence-status";
+            hint.innerText = "状況を設定";
+            chip.appendChild(hint);
+          }
+          // 長い一行は帯では「…」で切れるので、マウスを乗せると全部見えるようにする
+          chip.title = u.username + (summary ? "：" + summary : "") + (isMe ? "（押すと状況を変えられます）" : "");
           presenceBar.appendChild(chip);
         });
       }
+
+      // 「25分」などの経過時間を進めるため、1分ごとに描き直す
+      setInterval(function () {
+        renderPresence();
+        if (membersDialog.open) renderMembers();
+      }, 60000);
+
+      var statusDialog = document.getElementById("status-dialog");
+      var statusTextInput = document.getElementById("status-text");
+      var statusError = document.getElementById("status-error");
+      var statusButtons = statusDialog.querySelectorAll(".status-options button");
+      var selectedStatus = "";
+
+      function selectStatus(status) {
+        selectedStatus = status;
+        statusButtons.forEach(function (b) {
+          b.classList.toggle("selected", b.dataset.status === status);
+        });
+      }
+      statusButtons.forEach(function (b) {
+        b.addEventListener("click", function () {
+          selectStatus(b.dataset.status);
+        });
+      });
+
+      // 今の自分の状況を入れてからダイアログを開く
+      function openStatusDialog() {
+        var me = presentUsers.find(function (u) {
+          return u.id === currentUserID;
+        }) || {};
+        selectStatus(me.status || "");
+        statusTextInput.value = me.statusText || "";
+        statusError.innerText = "";
+        statusDialog.showModal();
+      }
+
+      document.getElementById("status-form").addEventListener("submit", function (e) {
+        e.preventDefault();
+        // 送るだけで、画面はサーバーから届く presence で書き換わる（他の人と同じ道を通るので、ずれない）
+        if (!wsSend({ type: "setStatus", status: selectedStatus, content: statusTextInput.value })) {
+          statusError.innerText = "接続が切れています。つながり直してから保存してください";
+          return;
+        }
+        statusDialog.close();
+      });
+      document.getElementById("status-close").addEventListener("click", function () {
+        statusDialog.close();
+      });
 
       // メンバー一覧（ダイアログ用）。開くたびにサーバーから読み直し、在室の印は presence が届くたびに付け直す
       var lastMembers = [];
@@ -598,10 +724,24 @@
           dot.className = "presence-dot" + (isPresent(m.id) ? " online" : "");
           dot.title = isPresent(m.id) ? "在室中" : "不在";
           li.appendChild(dot);
+          // 名前の下に状況を出す。在室中の人は presence のほうが新しいので、そちらを使う
+          var info = presentUsers.find(function (u) {
+            return u.id === m.id;
+          }) || m;
+          var nameBox = document.createElement("span");
+          nameBox.className = "member-name";
           var name = document.createElement("span");
-          name.className = "member-name";
           name.innerText = m.username; // innerText なので、名前に < などがあってもタグとして動かない
-          li.appendChild(name);
+          nameBox.appendChild(name);
+          var summary = statusSummary(info);
+          if (summary) {
+            var st = document.createElement("span");
+            st.className = "member-status";
+            st.appendChild(createStatusDot(info.status));
+            st.appendChild(document.createTextNode(summary));
+            nameBox.appendChild(st);
+          }
+          li.appendChild(nameBox);
           if (m.isOwner) {
             var badge = document.createElement("span");
             badge.className = "owner-badge";

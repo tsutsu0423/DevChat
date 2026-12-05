@@ -397,11 +397,34 @@ form#composer {
   color: var(--danger);
 }
 
+/* 名前と、その下の状況を縦に並べる */
 .member-name {
   flex: 1;
   min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.member-name > span:first-child {
   overflow: hidden;
   text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* メンバーのダイアログで、名前の下に出す状況（「● 詰まり中 25分 · …」） */
+/* ダイアログは帯より広いので、長い一行も折り返して全部見せる */
+.member-status {
+  display: flex;
+  align-items: flex-start;
+  gap: 5px;
+  color: var(--muted);
+  font-size: 12px;
+  word-break: break-word;
+}
+
+.member-status .status-dot {
+  margin-top: 4px; /* 丸を1行目の文字の高さにそろえる */
 }
 
 /* 「外す」ボタン（作成者の画面だけに出る） */
@@ -464,6 +487,16 @@ form#composer {
   overflow-x: auto;
   white-space: nowrap;
   font-size: 12px;
+  scrollbar-width: thin; /* 横のスクロールバーを細くする（太いと帯の中身より目立つ） */
+}
+
+#presence-bar::-webkit-scrollbar {
+  height: 4px;
+}
+
+#presence-bar::-webkit-scrollbar-thumb {
+  background: var(--border);
+  border-radius: 2px;
 }
 
 /* 誰もいない（接続が切れている）ときは帯ごと隠す */
@@ -473,21 +506,141 @@ form#composer {
 
 .presence-chip {
   display: inline-flex;
+  flex-shrink: 0; /* 人数が多いときは縮めずに、帯を横にスクロールさせる */
   align-items: center;
   gap: 5px;
   padding: 2px 10px;
+  border: 1px solid transparent;
   border-radius: 12px;
   background: var(--bubble-other);
   color: var(--text);
+  font: inherit;
 }
 
-/* 名前の前の緑の丸（在室中の印） */
-.presence-chip::before {
-  content: "";
-  width: 7px;
-  height: 7px;
+/* 自分の分は押せる（状況を変えるダイアログが開く）ことがわかるように、枠と指のカーソルを付ける */
+.presence-chip.mine {
+  border-color: var(--border);
+  cursor: pointer;
+}
+
+.presence-chip.mine:hover {
+  border-color: var(--accent);
+}
+
+/* 名前の後ろの状況（「詰まり中 25分 · …」）。長いときは「…」で切る（全部はマウスを乗せると見える） */
+.presence-status {
+  max-width: 180px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  color: var(--muted);
+}
+
+/* 状況の色の丸。未設定は灰色で、data-status の値で色を変える */
+.status-dot {
+  flex-shrink: 0;
+  width: 8px;
+  height: 8px;
   border-radius: 50%;
-  background: #2ecc71;
+  background: #b8c0cc;
+}
+
+.status-dot[data-status="working"] {
+  background: #2ecc71; /* 作業中：緑 */
+}
+
+.status-dot[data-status="stuck"] {
+  background: #e74c3c; /* 詰まり中：赤（助けが必要なことが目に入るように） */
+}
+
+.status-dot[data-status="break"] {
+  background: #f0a020; /* 休憩：オレンジ */
+}
+
+.status-dot[data-status="sleep"] {
+  background: #8e7cc3; /* 仮眠中：紫 */
+}
+
+/* 自分の状況を変えるダイアログ（大きさや角の丸みはメンバーのダイアログと同じ） */
+#status-dialog {
+  width: min(360px, calc(100% - 32px));
+  padding: 18px 20px;
+  border: none;
+  border-radius: 12px;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.15);
+  color: var(--text);
+}
+
+#status-dialog::backdrop {
+  background: rgba(0, 0, 0, 0.3);
+}
+
+.status-options {
+  display: flex;
+  flex-wrap: wrap; /* 入りきらなければ次の行に回す */
+  gap: 6px;
+  margin-bottom: 14px;
+}
+
+.status-options button {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 12px;
+  border: 1px solid var(--border);
+  border-radius: 16px;
+  background: none;
+  color: var(--text);
+  font: inherit;
+  font-size: 13px;
+  cursor: pointer;
+}
+
+/* 選んでいる状況 */
+.status-options button.selected {
+  border-color: var(--accent);
+  background: var(--bubble-other);
+  font-weight: 600;
+}
+
+.status-text-label {
+  display: block;
+  margin-bottom: 6px;
+  font-size: 12px;
+  color: var(--muted);
+}
+
+#status-text {
+  box-sizing: border-box;
+  width: 100%;
+  padding: 8px 12px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--bg);
+  color: var(--text);
+  font: inherit;
+  font-size: 14px;
+  outline: none;
+}
+
+#status-text:focus {
+  border-color: var(--accent);
+}
+
+.status-save {
+  width: 100%;
+  margin-top: 12px;
+  padding: 8px;
+  border: none;
+  border-radius: 8px;
+  background: var(--accent);
+  color: #fff;
+  font: inherit;
+  font-size: 14px;
+  cursor: pointer;
+}
+
+.status-save:hover {
+  background: var(--accent-dark);
 }
 
 /* メンバーのダイアログの、名前の前の丸。在室中は緑、いなければ灰色 */
