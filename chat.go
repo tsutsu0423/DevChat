@@ -25,14 +25,14 @@ type BroadcastMsg struct {
 }
 
 // WSMessage はWebSocketでやり取りするJSONメッセージの共通フォーマット
-// typeフィールドで「chat / userCount / delete / me」を区別する
+// typeフィールドで「chat / presence / delete / me」などを区別する（一覧は README の「WebSocket のメッセージ」）
 type WSMessage struct {
 	Type      string `json:"type"`
 	ID        uint   `json:"id,omitempty"`        // メッセージID（削除時に使う）
 	Content   string `json:"content,omitempty"`   // チャット本文
 	UserID    uint   `json:"userID,omitempty"`    // 送信者のユーザーID
 	Username  string `json:"username,omitempty"`  // 送信者のユーザー名（表示用）
-	Count     int    `json:"count,omitempty"`     // オンライン人数
+	Count     int    `json:"count,omitempty"`     // 在室人数（ユーザーの人数。タブの数ではない）
 	CreatedAt string `json:"createdAt,omitempty"` // 投稿時刻（RFC 3339 の UTC。表示の形にするのはブラウザ側）
 
 	// 履歴（type が "history" か "olderHistory"）で使う
@@ -41,6 +41,9 @@ type WSMessage struct {
 	// 再接続したときに、切れていた間のメッセージが多すぎて取り直せなかった。
 	// ブラウザは今の表示を消して、この履歴で作り直す
 	Reset bool `json:"reset,omitempty"`
+
+	// 在室一覧（type が "presence"）で使う。今この部屋にいるユーザー（タブが複数でも1人）
+	Users []PresenceUser `json:"users,omitempty"`
 
 	// ブラウザからの「古い履歴をください」（type が "loadOlder"）で使う。この ID より古いものを返す
 	Before uint `json:"before,omitempty"`

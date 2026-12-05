@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"log"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -49,6 +50,10 @@ type Hub struct {
 	roomDeleted chan struct{}
 	direct      chan DirectMsg
 	kickUser    chan KickReq
+
+	// presenceChanged: 在室者が変わった目印。run() が1つのイベントを処理し終えたら、
+	// これが立っていれば在室一覧を全員に送る（Hub の goroutine だけが読み書きする）
+	presenceChanged bool
 }
 
 // KickReq は「このユーザーの接続を部屋から外して」という依頼（メンバーから外した・自分で抜けたとき）。
@@ -193,13 +198,13 @@ func (h *Hub) run() {
 			default:
 			}
 			h.clients[c] = true
-			h.broadcastUserCount()
+			h.presenceChanged = true
 
 		case c := <-h.unregister:
 			if _, ok := h.clients[c]; ok {
 				delete(h.clients, c)
 				close(c.send)
-				h.broadcastUserCount()
+				h.presenceChanged = true
 			}
 
 		case bm := <-h.broadcast:
@@ -212,7 +217,8 @@ func (h *Hub) run() {
 			h.handleTyping(req)
 
 		case reply := <-h.countReq:
-			reply <- len(h.clients)
+			// 在室人数は、接続（タブ）の数ではなく、いるユーザーの人数
+			reply <- len(h.presentUsers())
 
 		case <-h.roomDeleted:
 			msg, _ := json.Marshal(WSMessage{Type: "roomDeleted"})
@@ -220,7 +226,6 @@ func (h *Hub) run() {
 
 		case req := <-h.kickUser:
 			msg, _ := json.Marshal(WSMessage{Type: "removed", Content: req.Reason})
-			kicked := false
 			for c := range h.clients {
 				if c.userID != req.UserID {
 					continue
@@ -233,10 +238,7 @@ func (h *Hub) run() {
 				}
 				close(c.send)
 				delete(h.clients, c)
-				kicked = true
-			}
-			if kicked {
-				h.broadcastUserCount()
+				h.presenceChanged = true
 			}
 
 		case dm := <-h.direct:
@@ -248,6 +250,13 @@ func (h *Hub) run() {
 				default:
 				}
 			}
+		}
+
+		// 1つのイベントを処理し終えたら、在室者が変わっていれば全員に知らせる。
+		// 在室の知らせを送る途中で遅い接続を切ると、また在室者が変わるので、変わらなくなるまでくり返す
+		for h.presenceChanged {
+			h.presenceChanged = false
+			h.broadcastPresence()
 		}
 	}
 }
@@ -262,12 +271,37 @@ func (h *Hub) send(msg []byte) {
 		default:
 			close(c.send)
 			delete(h.clients, c)
+			h.presenceChanged = true // 切った人の分、在室者が変わった
 		}
 	}
 }
 
-func (h *Hub) broadcastUserCount() {
-	msg, _ := json.Marshal(WSMessage{Type: "userCount", Count: len(h.clients)})
+// PresenceUser は在室一覧の1人分（type:"presence" の users に入る）
+type PresenceUser struct {
+	ID       uint   `json:"id"`
+	Username string `json:"username"`
+}
+
+// presentUsers は、今この部屋にいるユーザーの一覧を返す。
+// 同じ人がタブを2つ開いていると接続は2つあるが、一覧には1人として入れる（map のキーをユーザー ID にして重複を消す）。
+// 並びは名前順にして、人が出入りしても並びがころころ変わらないようにする
+func (h *Hub) presentUsers() []PresenceUser {
+	names := make(map[uint]string)
+	for c := range h.clients {
+		names[c.userID] = c.username
+	}
+	users := make([]PresenceUser, 0, len(names))
+	for id, name := range names {
+		users = append(users, PresenceUser{ID: id, Username: name})
+	}
+	sort.Slice(users, func(i, j int) bool { return users[i].Username < users[j].Username })
+	return users
+}
+
+// broadcastPresence は、在室一覧と人数を全員に送る
+func (h *Hub) broadcastPresence() {
+	users := h.presentUsers()
+	msg, _ := json.Marshal(WSMessage{Type: "presence", Users: users, Count: len(users)})
 	h.send(msg)
 }
 
