@@ -7,7 +7,7 @@
     <!-- ?v= は版の番号。番号を変えると、ブラウザは「別のファイル」とみなして必ず読み直す
          （以前の版の CSS を覚えているブラウザでも、新しい CSS が使われるようにするため） -->
     <link rel="stylesheet" href="/static/css/base.css?v=6" />
-    <link rel="stylesheet" href="/static/css/chat.css?v=7" />
+    <link rel="stylesheet" href="/static/css/chat.css?v=8" />
   </head>
 
   <!-- data-is-owner：自分がこの部屋の作成者か（"true" か "false"）。JavaScript が読む -->
@@ -89,6 +89,15 @@
         <p id="status-error" class="members-error" role="status"></p>
         <button type="submit" class="status-save">保存</button>
       </form>
+
+      <!-- 自動の「離席中」。ブラウザの許可が要るので、本人がチェックを入れたときだけ動く（保存ボタンとは別に、すぐ効く） -->
+      <div class="idle-setting">
+        <label>
+          <input type="checkbox" id="idle-toggle" />
+          PC を10分操作していないとき「離席中」と表示する
+        </label>
+        <p id="idle-note" class="idle-note"></p>
+      </div>
     </dialog>
 
     <script>
@@ -118,6 +127,8 @@
           opened = true;
           reconnectAttempts = 0;
           setConnected(true);
+          // サーバーは新しい接続を「席にいる」として扱うので、離席中につなぎ直したときは伝え直す
+          if (isIdle) wsSend({ type: "idle" });
         };
 
         ws.onmessage = handleMessage;
@@ -600,12 +611,18 @@
         return hours + "時間" + (minutes % 60 > 0 ? (minutes % 60) + "分" : "");
       }
 
-      // 「詰まり中 25分 · ログイン画面と API をつなぐ」のような1行の説明を作る（未設定なら空）
+      // 「詰まり中 25分 · ログイン画面と API をつなぐ」のような1行の説明を作る（未設定なら空）。
+      // 離席中なら先頭に「離席中」を付ける（自分で選んだ状況は消さずに残す。
+      // 後ろに付けると、帯では長い一行に押されて「…」で隠れてしまうので先頭にする）
       function statusSummary(u) {
-        if (!u.status) return "";
-        var s = STATUS_LABELS[u.status] + " " + formatElapsed(u.statusAt);
-        if (u.statusText) s += " · " + u.statusText;
-        return s;
+        var parts = [];
+        if (u.idle) parts.push("離席中");
+        if (u.status) {
+          var s = STATUS_LABELS[u.status] + " " + formatElapsed(u.statusAt);
+          if (u.statusText) s += " · " + u.statusText;
+          parts.push(s);
+        }
+        return parts.join(" · ");
       }
 
       // 状況の色の丸を作る（色は chat.css の .status-dot[data-status=...]）
@@ -623,7 +640,7 @@
         presentUsers.forEach(function (u) {
           var isMe = u.id === currentUserID;
           var chip = document.createElement(isMe ? "button" : "span");
-          chip.className = "presence-chip" + (isMe ? " mine" : "");
+          chip.className = "presence-chip" + (isMe ? " mine" : "") + (u.idle ? " idle" : "");
           if (isMe) {
             chip.type = "button";
             chip.onclick = openStatusDialog;
@@ -700,6 +717,86 @@
         statusDialog.close();
       });
 
+      // ---- 自動の「離席中」（Idle Detection API） ----
+      // ブラウザの Idle Detection API は、このページだけでなく PC 全体でマウスやキーボードが使われているかを教えてくれる
+      // （VS Code で作業している間はこのタブを触らないので、ページの上の操作だけでは判断できない）。
+      // 使う人の許可が要り、Chrome と Edge でしか使えない。許可がないときは何もしない（選んだ状況がそのまま出る）
+      var IDLE_THRESHOLD_MS = 10 * 60 * 1000; // 10分（API の決まりで、1分より短くはできない）
+      var IDLE_PREF_KEY = "devchat-idle"; // 本人がオフにしたことを覚えておく（localStorage はこのブラウザに残る小さな保存場所）
+      var idleToggle = document.getElementById("idle-toggle");
+      var idleNote = document.getElementById("idle-note");
+      var isIdle = false; // 今、離席中とサーバーに伝えているか
+      var idleAbort = null; // 見張りを止めるためのもの（AbortController）
+
+      function setIdle(idle) {
+        if (idle === isIdle) return;
+        isIdle = idle;
+        wsSend({ type: idle ? "idle" : "active" }); // 切れていたら送れないが、つながり直したときに onopen で伝え直す
+      }
+
+      // PC の操作の見張りを始める（許可をもらっているときだけ呼ぶ）
+      function startIdleDetection() {
+        if (idleAbort) return; // もう見張っている
+        idleAbort = new AbortController();
+        var detector = new IdleDetector();
+        detector.addEventListener("change", function () {
+          // しばらく操作がない（userState が idle）か、画面がロックされたら離席中
+          setIdle(detector.userState === "idle" || detector.screenState === "locked");
+        });
+        detector.start({ threshold: IDLE_THRESHOLD_MS, signal: idleAbort.signal }).catch(function () {
+          idleAbort = null;
+          idleToggle.checked = false;
+          idleNote.innerText = "離席の判定を始められませんでした";
+        });
+      }
+
+      function stopIdleDetection() {
+        if (idleAbort) idleAbort.abort();
+        idleAbort = null;
+        setIdle(false); // 見張りをやめたら、席にいる扱いに戻す
+      }
+
+      if (!("IdleDetector" in window)) {
+        // Firefox や Safari などでは使えない
+        idleToggle.disabled = true;
+        idleNote.innerText = "このブラウザでは使えません（Chrome、Edge で使えます）";
+      } else {
+        // 前に許可していて、本人がオフにしていなければ、開いたときから見張る
+        navigator.permissions
+          .query({ name: "idle-detection" })
+          .then(function (result) {
+            if (result.state === "granted" && localStorage.getItem(IDLE_PREF_KEY) !== "off") {
+              idleToggle.checked = true;
+              startIdleDetection();
+            }
+          })
+          .catch(function () {});
+
+        idleToggle.addEventListener("change", function () {
+          idleNote.innerText = "";
+          if (!idleToggle.checked) {
+            localStorage.setItem(IDLE_PREF_KEY, "off");
+            stopIdleDetection();
+            return;
+          }
+          // 許可を求めるダイアログは、ボタンなどを押した直後にしか出せない決まりなので、ここで求める
+          IdleDetector.requestPermission()
+            .then(function (state) {
+              if (state === "granted") {
+                localStorage.removeItem(IDLE_PREF_KEY);
+                startIdleDetection();
+              } else {
+                idleToggle.checked = false;
+                idleNote.innerText = "許可されませんでした（アドレスバーの左のアイコンから、サイトの設定で許可できます）";
+              }
+            })
+            .catch(function () {
+              idleToggle.checked = false;
+              idleNote.innerText = "許可を求められませんでした";
+            });
+        });
+      }
+
       // メンバー一覧（ダイアログ用）。開くたびにサーバーから読み直し、在室の印は presence が届くたびに付け直す
       var lastMembers = [];
 
@@ -721,8 +818,11 @@
           var li = document.createElement("li");
           // 在室中なら緑、いなければ灰色の丸を名前の前に付ける
           var dot = document.createElement("span");
-          dot.className = "presence-dot" + (isPresent(m.id) ? " online" : "");
-          dot.title = isPresent(m.id) ? "在室中" : "不在";
+          var present = presentUsers.find(function (u) {
+            return u.id === m.id;
+          });
+          dot.className = "presence-dot" + (present ? (present.idle ? " idle" : " online") : "");
+          dot.title = present ? (present.idle ? "在室中（離席中）" : "在室中") : "不在";
           li.appendChild(dot);
           // 名前の下に状況を出す。在室中の人は presence のほうが新しいので、そちらを使う
           var info = presentUsers.find(function (u) {

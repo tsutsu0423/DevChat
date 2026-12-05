@@ -527,6 +527,11 @@ form#composer {
   border-color: var(--accent);
 }
 
+/* 離席中（PC をしばらく操作していない）の人は薄くする。選んだ状況はそのまま見える */
+.presence-chip.idle {
+  opacity: 0.55;
+}
+
 /* 名前の後ろの状況（「詰まり中 25分 · …」）。長いときは「…」で切る（全部はマウスを乗せると見える） */
 .presence-status {
   max-width: 180px;
@@ -654,4 +659,32 @@ form#composer {
 
 .presence-dot.online {
   background: #2ecc71;
+}
+
+/* 在室しているが離席中：緑を薄くする */
+.presence-dot.idle {
+  background: #2ecc71;
+  opacity: 0.4;
+}
+
+/* 自動の「離席中」の設定（状況のダイアログの下） */
+.idle-setting {
+  margin-top: 14px;
+  padding-top: 12px;
+  border-top: 1px solid var(--border);
+  font-size: 12px;
+}
+
+.idle-setting label {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  cursor: pointer;
+}
+
+.idle-note {
+  min-height: 0;
+  margin: 6px 0 0;
+  color: var(--muted);
+  font-size: 12px;
 }
