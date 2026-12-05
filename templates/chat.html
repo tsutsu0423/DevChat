@@ -6,8 +6,8 @@
     <title>{{.RoomName}} | DevChat</title>
     <!-- ?v= は版の番号。番号を変えると、ブラウザは「別のファイル」とみなして必ず読み直す
          （以前の版の CSS を覚えているブラウザでも、新しい CSS が使われるようにするため） -->
-    <link rel="stylesheet" href="/static/css/base.css?v=5" />
-    <link rel="stylesheet" href="/static/css/chat.css?v=5" />
+    <link rel="stylesheet" href="/static/css/base.css?v=6" />
+    <link rel="stylesheet" href="/static/css/chat.css?v=6" />
   </head>
 
   <!-- data-is-owner：自分がこの部屋の作成者か（"true" か "false"）。JavaScript が読む -->
@@ -25,6 +25,9 @@
           </form>
         </div>
       </header>
+
+      <!-- 在室一覧：今この部屋を開いている人を並べる（サーバーの presence で書き換える） -->
+      <div id="presence-bar" aria-label="在室中のメンバー"></div>
 
       <div id="messages"></div>
       <p id="typing-indicator"></p>
@@ -153,6 +156,10 @@
           // 切れている間は「入力中」の知らせが届かないので、残っている表示を消しておく
           typingUsers = {};
           updateTypingIndicator();
+          // 在室一覧も、切れている間は正しいかわからないので消す（つながり直すと届き直す）
+          presentUsers = [];
+          renderPresence();
+          renderMembers();
         }
         document.getElementById("send-btn").disabled = !connected;
       }
@@ -374,8 +381,12 @@
           // これ以降に届くメッセージの userID と比較して削除ボタンを出すか決める
           currentUserID = data.userID;
 
-        } else if (data.type === "userCount") {
-          document.getElementById("online-count").innerText = data.count + "人";
+        } else if (data.type === "presence") {
+          // 誰がこの部屋にいるか（人が入ったり出たりするたびに、全員分の一覧が届く）
+          document.getElementById("online-count").innerText = (data.count || 0) + "人";
+          presentUsers = data.users || [];
+          renderPresence();
+          renderMembers(); // メンバーのダイアログを開いていれば、在室の印も更新する
 
         } else if (data.type === "chat") {
           // メッセージが届いたらその人のタイピング表示を消す（送信完了したから）
@@ -540,6 +551,32 @@
       // ボタンを出すかどうかに使うだけで、外せるかどうかはサーバーが必ず確かめている
       var IS_OWNER = document.body.dataset.isOwner === "true";
 
+      // ---- 在室一覧 ----
+      // 今この部屋にいるユーザー [{ id, username }, ...]（サーバーの presence で更新する）
+      var presentUsers = [];
+      var presenceBar = document.getElementById("presence-bar");
+
+      // その人が今この部屋にいるか
+      function isPresent(userID) {
+        return presentUsers.some(function (u) {
+          return u.id === userID;
+        });
+      }
+
+      // ヘッダーの下の帯に、在室中の人を「● 名前」の形で並べる
+      function renderPresence() {
+        presenceBar.innerHTML = "";
+        presentUsers.forEach(function (u) {
+          var chip = document.createElement("span");
+          chip.className = "presence-chip";
+          chip.innerText = u.id === currentUserID ? u.username + "（自分）" : u.username;
+          presenceBar.appendChild(chip);
+        });
+      }
+
+      // メンバー一覧（ダイアログ用）。開くたびにサーバーから読み直し、在室の印は presence が届くたびに付け直す
+      var lastMembers = [];
+
       // メンバー一覧をサーバーから読んで表示する
       function loadMembers() {
         fetch(membersURL)
@@ -547,32 +584,42 @@
             return res.json();
           })
           .then(function (members) {
-            memberList.innerHTML = "";
-            members.forEach(function (m) {
-              var li = document.createElement("li");
-              var name = document.createElement("span");
-              name.className = "member-name";
-              name.innerText = m.username; // innerText なので、名前に < などがあってもタグとして動かない
-              li.appendChild(name);
-              if (m.isOwner) {
-                var badge = document.createElement("span");
-                badge.className = "owner-badge";
-                badge.innerText = "作成者";
-                li.appendChild(badge);
-              } else if (IS_OWNER) {
-                // 作成者の画面では、作成者以外のメンバーに「外す」ボタンを付ける
-                var removeBtn = document.createElement("button");
-                removeBtn.type = "button";
-                removeBtn.className = "member-remove";
-                removeBtn.innerText = "外す";
-                removeBtn.onclick = function () {
-                  removeMember(m.id, m.username);
-                };
-                li.appendChild(removeBtn);
-              }
-              memberList.appendChild(li);
-            });
+            lastMembers = members;
+            renderMembers();
           });
+      }
+
+      function renderMembers() {
+        memberList.innerHTML = "";
+        lastMembers.forEach(function (m) {
+          var li = document.createElement("li");
+          // 在室中なら緑、いなければ灰色の丸を名前の前に付ける
+          var dot = document.createElement("span");
+          dot.className = "presence-dot" + (isPresent(m.id) ? " online" : "");
+          dot.title = isPresent(m.id) ? "在室中" : "不在";
+          li.appendChild(dot);
+          var name = document.createElement("span");
+          name.className = "member-name";
+          name.innerText = m.username; // innerText なので、名前に < などがあってもタグとして動かない
+          li.appendChild(name);
+          if (m.isOwner) {
+            var badge = document.createElement("span");
+            badge.className = "owner-badge";
+            badge.innerText = "作成者";
+            li.appendChild(badge);
+          } else if (IS_OWNER) {
+            // 作成者の画面では、作成者以外のメンバーに「外す」ボタンを付ける
+            var removeBtn = document.createElement("button");
+            removeBtn.type = "button";
+            removeBtn.className = "member-remove";
+            removeBtn.innerText = "外す";
+            removeBtn.onclick = function () {
+              removeMember(m.id, m.username);
+            };
+            li.appendChild(removeBtn);
+          }
+          memberList.appendChild(li);
+        });
       }
 
       // メンバーを外す（作成者だけ）

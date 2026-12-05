@@ -454,3 +454,51 @@ form#composer {
   background: var(--muted);
   cursor: not-allowed;
 }
+
+/* 在室一覧（ヘッダーのすぐ下の帯）。人数が多いときは横にスクロールする */
+#presence-bar {
+  display: flex;
+  gap: 6px;
+  padding: 6px 16px;
+  border-bottom: 1px solid var(--border);
+  overflow-x: auto;
+  white-space: nowrap;
+  font-size: 12px;
+}
+
+/* 誰もいない（接続が切れている）ときは帯ごと隠す */
+#presence-bar:empty {
+  display: none;
+}
+
+.presence-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 10px;
+  border-radius: 12px;
+  background: var(--bubble-other);
+  color: var(--text);
+}
+
+/* 名前の前の緑の丸（在室中の印） */
+.presence-chip::before {
+  content: "";
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: #2ecc71;
+}
+
+/* メンバーのダイアログの、名前の前の丸。在室中は緑、いなければ灰色 */
+.presence-dot {
+  flex-shrink: 0;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--border);
+}
+
+.presence-dot.online {
+  background: #2ecc71;
+}
