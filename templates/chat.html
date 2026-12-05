@@ -7,7 +7,7 @@
     <!-- ?v= は版の番号。番号を変えると、ブラウザは「別のファイル」とみなして必ず読み直す
          （以前の版の CSS を覚えているブラウザでも、新しい CSS が使われるようにするため） -->
     <link rel="stylesheet" href="/static/css/base.css?v=6" />
-    <link rel="stylesheet" href="/static/css/chat.css?v=9" />
+    <link rel="stylesheet" href="/static/css/chat.css?v=10" />
   </head>
 
   <!-- data-is-owner：自分がこの部屋の作成者か（"true" か "false"）。JavaScript が読む -->
@@ -284,15 +284,16 @@
       // m: サーバーから届いたメッセージ { id, content, userID, username, createdAt }
       // ---- 人ごとの名前の色 ----
       // ユーザー ID から色を1つ決める（同じ人は、どの画面でもいつも同じ色になる）。
-      // どれも白と帯の灰色の背景で、読みやすさの基準（コントラスト比 4.5 以上）を満たす濃さにしている。
+      // 濃すぎると目に強いので、チャット欄の白い背景で読みやすさの基準（コントラスト比 4.5）を
+      // ぎりぎり満たすくらいの明るさにしている（帯の灰色の背景では 4.1〜4.3 で、少し下回る）。
       // 赤は「エラー」「詰まり中」と紛らわしいので使わない。青緑や藍色は、青や緑と見分けにくかったので外した
       // （青、緑、紫、オレンジ、ピンク、茶の6色）
-      var NAME_COLORS = ["#1f6fb2", "#1a7343", "#7b3fa0", "#a35100", "#b8336a", "#6d4c41"];
+      var NAME_COLORS = ["#3478c6", "#2a8452", "#9354c0", "#b05f15", "#c4427a", "#8a6a5c"];
       function nameColor(userID) {
         return NAME_COLORS[userID % NAME_COLORS.length];
       }
 
-      // 名前の部品を作る（太字で、その人の色）
+      // 名前の部品を作る（その人の色）
       function createNameEl(userID, text) {
         var el = document.createElement("span");
         el.className = "user-name";
@@ -311,7 +312,7 @@
 
         var meta = document.createElement("div");
         meta.className = "meta";
-        // 名前（太字・人ごとの色）と時刻（今までどおり薄いグレー）を分けて、名前が目に入るようにする。
+        // 名前（人ごとの色）と時刻（今までどおり薄いグレー）を分けて、名前が目に入るようにする。
         // 自分のメッセージは右に寄っていて見分けられるので、「自分」は色を付けず濃い文字にする
         if (isMine) {
           var me = document.createElement("span");
