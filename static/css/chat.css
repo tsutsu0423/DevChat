@@ -23,6 +23,25 @@ body {
   overflow: hidden;
 }
 
+/* ヘッダーの下の部分。狭い画面ではチャットの列だけ、PC ではチャットの列とサイドバーを横に並べる */
+.app-body {
+  flex: 1;
+  min-height: 0; /* これがないと、メッセージが増えたときに中でスクロールせず、画面からはみ出す */
+  display: flex;
+}
+
+.chat-main {
+  flex: 1;
+  min-width: 0; /* 長い文字があっても、サイドバーを押し出さないようにする */
+  display: flex;
+  flex-direction: column;
+}
+
+/* サイドバーは、狭い画面では出さない（下の @media で PC のときだけ出す） */
+.sidebar {
+  display: none;
+}
+
 header {
   display: flex;
   align-items: center;
@@ -694,4 +713,146 @@ form#composer {
   margin: 6px 0 0;
   color: var(--muted);
   font-size: 12px;
+}
+
+/* ---- PC のサイドバーの中身 ---- */
+.sidebar-deadline,
+.sidebar-section {
+  padding: 14px 16px;
+  border-bottom: 1px solid var(--border);
+}
+
+.sidebar-heading {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  margin: 0 0 8px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--muted);
+}
+
+.sidebar-count {
+  font-weight: normal;
+}
+
+/* まだ作っていない機能の場所 */
+.sidebar-placeholder {
+  margin: 0;
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.6;
+}
+
+.sidebar-tabs {
+  display: flex;
+  border-bottom: 1px solid var(--border);
+}
+
+.sidebar-tabs button {
+  flex: 1;
+  padding: 10px 0;
+  border: none;
+  border-bottom: 2px solid transparent; /* 選んでいるタブだけ下線の色を付ける */
+  background: none;
+  color: var(--muted);
+  font: inherit;
+  font-size: 13px;
+  cursor: pointer;
+}
+
+.sidebar-tabs button[aria-selected="true"] {
+  border-bottom-color: var(--accent);
+  color: var(--text);
+  font-weight: 600;
+}
+
+.my-status {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  margin-bottom: 10px;
+  font-size: 13px;
+  word-break: break-word;
+}
+
+.my-status .status-dot {
+  margin-top: 5px;
+}
+
+.sidebar-btn {
+  width: 100%;
+  padding: 7px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--card-bg);
+  color: var(--text);
+  font: inherit;
+  font-size: 13px;
+  cursor: pointer;
+}
+
+.sidebar-btn:hover {
+  border-color: var(--accent);
+}
+
+.side-member-list {
+  list-style: none;
+  margin: 0 0 10px;
+  padding: 0;
+}
+
+.side-member-list li {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 0;
+  font-size: 13px;
+}
+
+/* 状況が複数行になっても、在室の丸と「作成者」は名前の行にそろえる（真ん中に寄らないように） */
+#member-list li,
+.side-member-list li {
+  align-items: flex-start;
+}
+
+#member-list .presence-dot,
+.side-member-list .presence-dot {
+  margin-top: 6px;
+}
+
+/* ---- PC（幅 900px 以上）：チャット画面だけ、画面いっぱいに広げて右にサイドバーを出す ----
+   .app はプロジェクト一覧（home.html）でも使っているので、.chat-app を付けたチャット画面だけに効かせる */
+@media (min-width: 900px) {
+  .chat-app {
+    width: 100%;
+    max-height: none; /* 高さ 720px の上限をやめて、画面の高さいっぱいにする */
+    border-radius: 0;
+    box-shadow: none;
+  }
+
+  .sidebar {
+    display: flex;
+    flex-direction: column;
+    flex-shrink: 0;
+    width: 300px;
+    border-left: 1px solid var(--border);
+    background: var(--bg);
+    overflow-y: auto; /* 中身が多いときは、サイドバーの中でスクロールする */
+  }
+
+  /* 在室の帯とヘッダーの「メンバー」は、サイドバーと同じ内容なので PC では隠す */
+  #presence-bar,
+  #members-btn {
+    display: none;
+  }
+
+  #messages {
+    padding: 20px 24px;
+  }
+
+  /* 横に広い画面で吹き出しが長く伸びると読みにくいので、640px で止める */
+  .message {
+    max-width: min(78%, 640px);
+  }
 }

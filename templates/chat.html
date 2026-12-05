@@ -7,12 +7,13 @@
     <!-- ?v= は版の番号。番号を変えると、ブラウザは「別のファイル」とみなして必ず読み直す
          （以前の版の CSS を覚えているブラウザでも、新しい CSS が使われるようにするため） -->
     <link rel="stylesheet" href="/static/css/base.css?v=6" />
-    <link rel="stylesheet" href="/static/css/chat.css?v=10" />
+    <link rel="stylesheet" href="/static/css/chat.css?v=12" />
   </head>
 
   <!-- data-is-owner：自分がこの部屋の作成者か（"true" か "false"）。JavaScript が読む -->
   <body data-is-owner="{{.IsOwner}}">
-    <div class="app">
+    <!-- chat-app：チャット画面の目印。プロジェクト一覧も .app を使っているので、PC で広げる設定はこれが付いた画面だけに効かせる -->
+    <div class="app chat-app">
       <header>
         <!-- 見出し（h1）は「このページは何か」を表すので、戻るリンクとは分けてプロジェクト名を入れる -->
         <a href="/" class="leave-link">← 退室</a>
@@ -26,19 +27,68 @@
         </div>
       </header>
 
-      <!-- 在室一覧：今この部屋を開いている人を並べる（サーバーの presence で書き換える） -->
-      <div id="presence-bar" aria-label="在室中のメンバー"></div>
+      <!-- ヘッダーの下を「チャットの列」と「サイドバー」に分ける。
+           サイドバーは PC（幅 900px 以上）でだけ出す（chat.css の @media）。狭い画面では今までどおり1列 -->
+      <div class="app-body">
+        <main class="chat-main">
+          <!-- 在室一覧：今この部屋を開いている人を並べる（サーバーの presence で書き換える）。PC ではサイドバーに出すので隠す -->
+          <div id="presence-bar" aria-label="在室中のメンバー"></div>
 
-      <div id="messages"></div>
-      <p id="typing-indicator"></p>
-      <!-- 送信できなかったときの理由を出す場所（role="status" で読み上げソフトにも伝わる） -->
-      <p id="composer-notice" role="status"></p>
+          <div id="messages"></div>
+          <p id="typing-indicator"></p>
+          <!-- 送信できなかったときの理由を出す場所（role="status" で読み上げソフトにも伝わる） -->
+          <p id="composer-notice" role="status"></p>
 
-      <form id="composer">
-        <!-- 複数行で書けるよう textarea にする。rows="1" で最初は1行の高さ（入力に合わせて伸びる） -->
-        <textarea placeholder="メッセージを入力（Shift+Enter で改行）" id="text" rows="1"></textarea>
-        <button type="submit" id="send-btn" aria-label="送信">➤</button>
-      </form>
+          <form id="composer">
+            <!-- 複数行で書けるよう textarea にする。rows="1" で最初は1行の高さ（入力に合わせて伸びる） -->
+            <textarea placeholder="メッセージを入力（Shift+Enter で改行）" id="text" rows="1"></textarea>
+            <button type="submit" id="send-btn" aria-label="送信">➤</button>
+          </form>
+        </main>
+
+        <aside class="sidebar" aria-label="プロジェクトの情報">
+          <!-- 締切とフェーズ（あとで作る。タブを切り替えても常に見えるよう、タブの上に置く） -->
+          <section class="sidebar-deadline">
+            <h2 class="sidebar-heading">締切とフェーズ</h2>
+            <p class="sidebar-placeholder">準備中です</p>
+          </section>
+
+          <!-- タブ。role="tab" などは、読み上げソフトに「タブ」だと伝えるための印 -->
+          <div class="sidebar-tabs" role="tablist">
+            <button type="button" role="tab" id="tab-team" aria-controls="panel-team" aria-selected="true">チーム</button>
+            <button type="button" role="tab" id="tab-github" aria-controls="panel-github" aria-selected="false">GitHub</button>
+          </div>
+
+          <div class="sidebar-panel" id="panel-team" role="tabpanel" aria-labelledby="tab-team">
+            <section class="sidebar-section">
+              <h2 class="sidebar-heading">自分の状況</h2>
+              <div id="my-status" class="my-status"></div>
+              <button type="button" id="my-status-btn" class="sidebar-btn">状況を変える</button>
+            </section>
+
+            <section class="sidebar-section">
+              <h2 class="sidebar-heading">メンバー <span id="side-member-count" class="sidebar-count"></span></h2>
+              <ul id="side-member-list" class="side-member-list"></ul>
+              <!-- 招待、外す、抜けるは、メンバーのダイアログで行う（同じ入力欄を2か所に作らないため） -->
+              <button type="button" id="side-members-btn" class="sidebar-btn">{{if .IsOwner}}＋ 招待・メンバーの管理{{else}}メンバーの管理{{end}}</button>
+            </section>
+
+            <!-- 詰まり（ブロッカー）ボード（次に作る） -->
+            <section class="sidebar-section">
+              <h2 class="sidebar-heading">詰まりボード</h2>
+              <p class="sidebar-placeholder">準備中です</p>
+            </section>
+          </div>
+
+          <!-- hidden：最初は隠しておき、タブを押したら出す -->
+          <div class="sidebar-panel" id="panel-github" role="tabpanel" aria-labelledby="tab-github" hidden>
+            <section class="sidebar-section">
+              <h2 class="sidebar-heading">GitHub</h2>
+              <p class="sidebar-placeholder">GitHub 連携は準備中です。push、プルリクエスト、CI の結果がここに新しい順に並びます。</p>
+            </section>
+          </div>
+        </aside>
+      </div>
     </div>
 
     <!-- メンバー一覧と招待。<dialog> はブラウザに最初からある「小さな画面」の部品で、
@@ -450,6 +500,13 @@
           document.getElementById("online-count").innerText = (data.count || 0) + "人";
           presentUsers = data.users || [];
           renderPresence();
+          // 一覧にない人が入ってきた（招待された直後など）ら、メンバー一覧を読み直す
+          var unknown = presentUsers.some(function (u) {
+            return !lastMembers.some(function (m) {
+              return m.id === u.id;
+            });
+          });
+          if (unknown) loadMembers();
           renderMembers(); // メンバーのダイアログを開いていれば、在室の印も更新する
 
         } else if (data.type === "chat") {
@@ -666,6 +723,7 @@
       // ヘッダーの下の帯に、在室中の人を「● 名前 状況」の形で並べる。
       // 自分の分はボタンにして、押すと状況を変えるダイアログが開く
       function renderPresence() {
+        renderMyStatus();
         presenceBar.innerHTML = "";
         presentUsers.forEach(function (u) {
           var isMe = u.id === currentUserID;
@@ -701,7 +759,7 @@
       // 「25分」などの経過時間を進めるため、1分ごとに描き直す
       setInterval(function () {
         renderPresence();
-        if (membersDialog.open) renderMembers();
+        renderMembers();
       }, 60000);
 
       var statusDialog = document.getElementById("status-dialog");
@@ -841,52 +899,65 @@
           });
       }
 
+      // メンバー一覧を描く。ダイアログ（外すボタンつき）と、PC のサイドバー（見るだけ）の両方に同じ形で出す
       function renderMembers() {
         memberList.innerHTML = "";
+        sideMemberList.innerHTML = "";
         lastMembers.forEach(function (m) {
-          var li = document.createElement("li");
-          // 在室中なら緑、いなければ灰色の丸を名前の前に付ける
-          var dot = document.createElement("span");
-          var present = presentUsers.find(function (u) {
-            return u.id === m.id;
-          });
-          dot.className = "presence-dot" + (present ? (present.idle ? " idle" : " online") : "");
-          dot.title = present ? (present.idle ? "在室中（離席中）" : "在室中") : "不在";
-          li.appendChild(dot);
-          // 名前の下に状況を出す。在室中の人は presence のほうが新しいので、そちらを使う
-          var info = presentUsers.find(function (u) {
-            return u.id === m.id;
-          }) || m;
-          var nameBox = document.createElement("span");
-          nameBox.className = "member-name";
-          nameBox.appendChild(createNameEl(m.id, m.username));
-          var summary = statusSummary(info);
-          if (summary) {
-            var st = document.createElement("span");
-            st.className = "member-status";
-            st.appendChild(createStatusDot(info.status));
-            st.appendChild(document.createTextNode(summary));
-            nameBox.appendChild(st);
-          }
-          li.appendChild(nameBox);
-          if (m.isOwner) {
-            var badge = document.createElement("span");
-            badge.className = "owner-badge";
-            badge.innerText = "作成者";
-            li.appendChild(badge);
-          } else if (IS_OWNER) {
-            // 作成者の画面では、作成者以外のメンバーに「外す」ボタンを付ける
-            var removeBtn = document.createElement("button");
-            removeBtn.type = "button";
-            removeBtn.className = "member-remove";
-            removeBtn.innerText = "外す";
-            removeBtn.onclick = function () {
-              removeMember(m.id, m.username);
-            };
-            li.appendChild(removeBtn);
-          }
-          memberList.appendChild(li);
+          memberList.appendChild(createMemberItem(m, true));
+          sideMemberList.appendChild(createMemberItem(m, false));
         });
+        // 「メンバー 3/4人在室」のように、在室の人数と全体の人数を出す
+        var presentCount = lastMembers.filter(function (m) {
+          return isPresent(m.id);
+        }).length;
+        sideMemberCount.innerText = lastMembers.length ? presentCount + "/" + lastMembers.length + "人在室" : "";
+      }
+
+      // メンバー1人分の行を作る。withActions が true のときだけ「外す」ボタンを付ける（ダイアログ用）
+      function createMemberItem(m, withActions) {
+        var li = document.createElement("li");
+        // 在室中なら緑、いなければ灰色の丸を名前の前に付ける
+        var dot = document.createElement("span");
+        var present = presentUsers.find(function (u) {
+          return u.id === m.id;
+        });
+        dot.className = "presence-dot" + (present ? (present.idle ? " idle" : " online") : "");
+        dot.title = present ? (present.idle ? "在室中（離席中）" : "在室中") : "不在";
+        li.appendChild(dot);
+        // 名前の下に状況を出す。在室中の人は presence のほうが新しいので、そちらを使う
+        var info = presentUsers.find(function (u) {
+          return u.id === m.id;
+        }) || m;
+        var nameBox = document.createElement("span");
+        nameBox.className = "member-name";
+        nameBox.appendChild(createNameEl(m.id, m.username));
+        var summary = statusSummary(info);
+        if (summary) {
+          var st = document.createElement("span");
+          st.className = "member-status";
+          st.appendChild(createStatusDot(info.status));
+          st.appendChild(document.createTextNode(summary));
+          nameBox.appendChild(st);
+        }
+        li.appendChild(nameBox);
+        if (m.isOwner) {
+          var badge = document.createElement("span");
+          badge.className = "owner-badge";
+          badge.innerText = "作成者";
+          li.appendChild(badge);
+        } else if (IS_OWNER && withActions) {
+          // 作成者の画面では、作成者以外のメンバーに「外す」ボタンを付ける
+          var removeBtn = document.createElement("button");
+          removeBtn.type = "button";
+          removeBtn.className = "member-remove";
+          removeBtn.innerText = "外す";
+          removeBtn.onclick = function () {
+            removeMember(m.id, m.username);
+          };
+          li.appendChild(removeBtn);
+        }
+        return li;
       }
 
       // メンバーを外す（作成者だけ）
@@ -974,7 +1045,48 @@
         sendMessage();
       });
 
-      // 使う関数や変数をすべて用意し終えてから、最初の接続を始める
+      // ---- PC のサイドバー ----
+      var sideMemberList = document.getElementById("side-member-list");
+      var sideMemberCount = document.getElementById("side-member-count");
+      var myStatusEl = document.getElementById("my-status");
+
+      // 「自分の状況」の欄を描く（在室一覧が届くたびに呼ぶ）
+      function renderMyStatus() {
+        var me = presentUsers.find(function (u) {
+          return u.id === currentUserID;
+        });
+        myStatusEl.innerHTML = "";
+        if (!me) return; // つながっていない間は空にする
+        myStatusEl.appendChild(createStatusDot(me.status));
+        var text = document.createElement("span");
+        text.innerText = statusSummary(me) || "未設定";
+        myStatusEl.appendChild(text);
+      }
+
+      document.getElementById("my-status-btn").addEventListener("click", openStatusDialog);
+      document.getElementById("side-members-btn").addEventListener("click", function () {
+        document.getElementById("members-btn").click(); // ヘッダーの「メンバー」と同じダイアログを開く
+      });
+
+      // タブの切り替え。選んだタブはこのブラウザに覚えておき、次に開いたときも同じタブにする
+      var TAB_KEY = "devchat-sidebar-tab";
+      function selectTab(name) {
+        ["team", "github"].forEach(function (t) {
+          document.getElementById("tab-" + t).setAttribute("aria-selected", t === name ? "true" : "false");
+          document.getElementById("panel-" + t).hidden = t !== name;
+        });
+        localStorage.setItem(TAB_KEY, name);
+      }
+      document.getElementById("tab-team").addEventListener("click", function () {
+        selectTab("team");
+      });
+      document.getElementById("tab-github").addEventListener("click", function () {
+        selectTab("github");
+      });
+      if (localStorage.getItem(TAB_KEY) === "github") selectTab("github");
+
+      // 使う関数や変数をすべて用意し終えてから、メンバー一覧を読み、最初の接続を始める
+      loadMembers();
       connect();
     </script>
   </body>
