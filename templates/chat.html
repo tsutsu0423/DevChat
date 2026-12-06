@@ -7,7 +7,7 @@
     <!-- ?v= は版の番号。番号を変えると、ブラウザは「別のファイル」とみなして必ず読み直す
          （以前の版の CSS を覚えているブラウザでも、新しい CSS が使われるようにするため） -->
     <link rel="stylesheet" href="/static/css/base.css?v=6" />
-    <link rel="stylesheet" href="/static/css/chat.css?v=12" />
+    <link rel="stylesheet" href="/static/css/chat.css?v=13" />
   </head>
 
   <!-- data-is-owner：自分がこの部屋の作成者か（"true" か "false"）。JavaScript が読む -->
@@ -20,6 +20,8 @@
         <h1 class="room-title" title="{{.RoomName}}">{{.RoomName}}</h1>
         <div class="header-right">
           <span id="online-count">--人</span>
+          <!-- 狭い画面用の詰まりボードのボタン（PC ではサイドバーにあるので隠す）。未解決の件数を出す -->
+          <button type="button" id="blockers-btn" class="header-btn">詰まり <span id="blockers-count" class="blockers-count"></span></button>
           <button type="button" id="members-btn" class="header-btn">メンバー</button>
           <form method="POST" action="/logout" class="logout-form">
             <button type="submit">ログアウト</button>
@@ -66,6 +68,13 @@
               <button type="button" id="my-status-btn" class="sidebar-btn">状況を変える</button>
             </section>
 
+            <!-- 詰まり（ブロッカー）ボード。中身は JavaScript の setupBoard が作る。
+                 助けが要るものなので、メンバー一覧より上に置く -->
+            <section class="sidebar-section">
+              <h2 class="sidebar-heading">詰まりボード <span class="sidebar-count blockers-open-label"></span></h2>
+              <div class="blocker-board"></div>
+            </section>
+
             <section class="sidebar-section">
               <h2 class="sidebar-heading">メンバー <span id="side-member-count" class="sidebar-count"></span></h2>
               <ul id="side-member-list" class="side-member-list"></ul>
@@ -73,11 +82,6 @@
               <button type="button" id="side-members-btn" class="sidebar-btn">{{if .IsOwner}}＋ 招待・メンバーの管理{{else}}メンバーの管理{{end}}</button>
             </section>
 
-            <!-- 詰まり（ブロッカー）ボード（次に作る） -->
-            <section class="sidebar-section">
-              <h2 class="sidebar-heading">詰まりボード</h2>
-              <p class="sidebar-placeholder">準備中です</p>
-            </section>
           </div>
 
           <!-- hidden：最初は隠しておき、タブを押したら出す -->
@@ -116,6 +120,15 @@
       <button type="button" id="leave-btn" class="leave-room-btn">この部屋を抜ける</button>
       {{end}}
       <p id="members-error" class="members-error" role="status"></p>
+    </dialog>
+
+    <!-- 詰まりボード（狭い画面用。中身はサイドバーと同じく setupBoard が作る） -->
+    <dialog id="blockers-dialog" aria-labelledby="blockers-title">
+      <div class="dialog-head">
+        <h2 id="blockers-title">詰まりボード <span class="sidebar-count blockers-open-label"></span></h2>
+        <button type="button" id="blockers-close" class="dialog-close" aria-label="閉じる">×</button>
+      </div>
+      <div class="blocker-board"></div>
     </dialog>
 
     <!-- 自分の状況を変えるダイアログ（在室の帯の、自分の名前を押すと開く） -->
@@ -356,6 +369,21 @@
         var id = m.id;
         var isMine = m.userID === currentUserID;
 
+        // 詰まりの登録や解決などのお知らせは、吹き出しではなく真ん中に小さく出す（削除ボタンも付けない）
+        if (m.kind === "system") {
+          var sys = document.createElement("div");
+          sys.className = "message system";
+          sys.setAttribute("data-id", id);
+          var sysText = document.createElement("span");
+          sysText.innerText = m.content; // innerText なので、詰まりの文に < などがあってもタグとして動かない
+          sys.appendChild(sysText);
+          var sysTime = document.createElement("span");
+          sysTime.className = "system-time";
+          sysTime.innerText = formatTime(m.createdAt);
+          sys.appendChild(sysTime);
+          return sys;
+        }
+
         var div = document.createElement("div");
         div.className = "message " + (isMine ? "mine" : "theirs");
         div.setAttribute("data-id", id); // data-id属性にDBのIDを入れておく（削除時に特定するため）
@@ -542,6 +570,25 @@
           // data-id属性が一致するDOM要素を探して削除する
           var el = document.querySelector("[data-id='" + data.id + "']");
           if (el) el.remove();
+
+        } else if (data.type === "blockers") {
+          // 詰まりボードの一覧（入室したとき、つなぎ直したとき）。今の表示と入れ替える
+          blockers = {};
+          (data.blockers || []).forEach(function (b) {
+            blockers[b.id] = b;
+          });
+          renderBoards();
+
+        } else if (data.type === "blocker") {
+          // 詰まりが1件増えた、または変わった（「見ます」、解決など）
+          blockers[data.blocker.id] = data.blocker;
+          renderBoards();
+
+        } else if (data.type === "blockerDeleted") {
+          delete blockers[data.id];
+          renderBoards();
+          // 削除で、部屋を開いていない人の状況が「作業中」に戻ることがあるので、メンバー一覧も読み直す
+          loadMembers();
 
         } else if (data.type === "error") {
           // サーバーが受け付けなかったときの理由（文字数オーバー、連投など）
@@ -760,6 +807,7 @@
       setInterval(function () {
         renderPresence();
         renderMembers();
+        renderBoards();
       }, 60000);
 
       var statusDialog = document.getElementById("status-dialog");
@@ -1084,6 +1132,213 @@
         selectTab("github");
       });
       if (localStorage.getItem(TAB_KEY) === "github") selectTab("github");
+
+      // ---- 詰まり（ブロッカー）ボード ----
+      // 同じボードを PC のサイドバーと、狭い画面のダイアログの2か所に出す。
+      // 入力欄は一度だけ作り（描き直すと書きかけの文字が消えるため）、一覧だけを描き直す
+      var BLOCKER_TITLE_MAX = 100; // blockers.go の maxBlockerTitleLen と同じ値にする
+      var RESOLVED_SHOWN = 10; // 解決済みを見せる件数（blockers.go の resolvedBlockersShown と同じ）
+      var blockersURL = window.location.pathname + "/blockers";
+      var blockers = {}; // 詰まりの ID → 詰まり（サーバーから届いたもの）
+      var boards = []; // 2か所のボードの部品
+
+      function setupBoard(container) {
+        var board = {};
+
+        var form = document.createElement("form");
+        form.className = "blocker-form";
+        var input = document.createElement("input");
+        input.type = "text";
+        input.maxLength = BLOCKER_TITLE_MAX;
+        input.placeholder = "何に詰まっている？"; // 例まで書くと、サイドバーの狭い入力欄では切れてしまう
+        input.setAttribute("aria-label", "詰まっている内容");
+        var submit = document.createElement("button");
+        submit.type = "submit";
+        submit.innerText = "登録";
+        form.appendChild(input);
+        form.appendChild(submit);
+        form.addEventListener("submit", function (e) {
+          e.preventDefault();
+          if (!input.value.trim()) return;
+          blockerRequest(board, "POST", blockersURL, new URLSearchParams({ title: input.value }), function () {
+            input.value = ""; // 登録できたら入力欄を空にする（一覧は WebSocket で届く）
+          });
+        });
+        container.appendChild(form);
+
+        board.error = document.createElement("p");
+        board.error.className = "blocker-error";
+        board.error.setAttribute("role", "status");
+        container.appendChild(board.error);
+
+        board.openList = document.createElement("ul");
+        board.openList.className = "blocker-list";
+        container.appendChild(board.openList);
+
+        board.empty = document.createElement("p");
+        board.empty.className = "blocker-empty";
+        board.empty.innerText = "未解決の詰まりはありません";
+        container.appendChild(board.empty);
+
+        // 解決済みは <details> で折りたたんでおく（押すと開く、ブラウザに最初からある部品）
+        board.resolvedBox = document.createElement("details");
+        board.resolvedBox.className = "blocker-resolved";
+        board.resolvedSummary = document.createElement("summary");
+        board.resolvedBox.appendChild(board.resolvedSummary);
+        board.resolvedList = document.createElement("ul");
+        board.resolvedList.className = "blocker-list";
+        board.resolvedBox.appendChild(board.resolvedList);
+        container.appendChild(board.resolvedBox);
+
+        boards.push(board);
+      }
+
+      // 登録や解決をサーバーに頼む。失敗したら、そのボードに理由を出す
+      function blockerRequest(board, method, url, body, onSuccess) {
+        board.error.innerText = "";
+        fetch(url, { method: method, body: body })
+          .then(function (res) {
+            if (res.ok) {
+              if (onSuccess) onSuccess();
+              return;
+            }
+            return res
+              .json()
+              .then(function (data) {
+                board.error.innerText = data.error || "うまくいきませんでした";
+              })
+              .catch(function () {
+                board.error.innerText = "うまくいきませんでした（部屋から外されたかもしれません）";
+              });
+          })
+          .catch(function () {
+            board.error.innerText = "通信に失敗しました";
+          });
+      }
+
+      function createActionButton(label, className, onClick) {
+        var btn = document.createElement("button");
+        btn.type = "button";
+        btn.className = className;
+        btn.innerText = label;
+        btn.onclick = onClick;
+        return btn;
+      }
+
+      // 詰まり1件の行を作る
+      function createBlockerItem(b, board) {
+        var isMineBlocker = b.userID === currentUserID;
+        var li = document.createElement("li");
+        li.className = "blocker-item" + (b.resolvedAt ? " resolved" : "");
+
+        var title = document.createElement("div");
+        title.className = "blocker-title";
+        title.innerText = b.title;
+        li.appendChild(title);
+
+        // 「chiwa · 25分前から」や「chiwa · 解決済み」
+        var meta = document.createElement("div");
+        meta.className = "blocker-meta";
+        meta.appendChild(createNameEl(b.userID, isMineBlocker ? b.username + "（自分）" : b.username));
+        var elapsed = formatElapsed(b.createdAt);
+        meta.appendChild(document.createTextNode(b.resolvedAt ? " · 解決済み" : " · " + (elapsed === "たった今" ? elapsed : elapsed + "前から")));
+        li.appendChild(meta);
+
+        if (b.helperID && !b.resolvedAt) {
+          var helper = document.createElement("div");
+          helper.className = "blocker-helper";
+          helper.appendChild(createNameEl(b.helperID, b.helperID === currentUserID ? "自分" : b.helperName));
+          helper.appendChild(document.createTextNode(b.helperID === currentUserID ? "が見ています" : " さんが見ています"));
+          li.appendChild(helper);
+        }
+
+        var actions = document.createElement("div");
+        actions.className = "blocker-actions";
+        var itemURL = blockersURL + "/" + b.id;
+        if (!b.resolvedAt) {
+          if (isMineBlocker) {
+            // 解決にできるのは登録した本人だけ（サーバーでも確かめている）
+            actions.appendChild(createActionButton("解決", "blocker-btn primary", function () {
+              blockerRequest(board, "POST", itemURL + "/resolve");
+            }));
+          } else if (!b.helperID || b.helperID === currentUserID) {
+            var claimed = b.helperID === currentUserID;
+            actions.appendChild(createActionButton(claimed ? "取り下げ" : "見ます", "blocker-btn", function () {
+              blockerRequest(board, "POST", itemURL + "/claim");
+            }));
+          }
+        } else if (isMineBlocker) {
+          actions.appendChild(createActionButton("未解決に戻す", "blocker-btn", function () {
+            blockerRequest(board, "POST", itemURL + "/reopen");
+          }));
+        }
+        // 削除できるのは登録した本人と部屋の作成者
+        if (isMineBlocker || IS_OWNER) {
+          actions.appendChild(createActionButton("削除", "blocker-btn delete", function () {
+            if (!confirm("「" + b.title + "」を削除しますか？（間違えて登録したとき用です。解決したときは「解決」を押してください）")) return;
+            blockerRequest(board, "DELETE", itemURL);
+          }));
+        }
+        if (actions.children.length) li.appendChild(actions);
+        return li;
+      }
+
+      // 2か所のボードと、件数の表示を描き直す
+      function renderBoards() {
+        var all = Object.keys(blockers).map(function (id) {
+          return blockers[id];
+        });
+        // 未解決は古い順（長く放っておかれているものほど上に出す）
+        var open = all
+          .filter(function (b) {
+            return !b.resolvedAt;
+          })
+          .sort(function (a, b) {
+            return a.id - b.id;
+          });
+        // 解決済みは新しく解決した順に、決まった件数まで
+        var resolved = all
+          .filter(function (b) {
+            return b.resolvedAt;
+          })
+          .sort(function (a, b) {
+            return new Date(b.resolvedAt) - new Date(a.resolvedAt);
+          })
+          .slice(0, RESOLVED_SHOWN);
+
+        boards.forEach(function (board) {
+          board.openList.innerHTML = "";
+          open.forEach(function (b) {
+            board.openList.appendChild(createBlockerItem(b, board));
+          });
+          board.empty.hidden = open.length > 0;
+          board.resolvedList.innerHTML = "";
+          resolved.forEach(function (b) {
+            board.resolvedList.appendChild(createBlockerItem(b, board));
+          });
+          board.resolvedBox.hidden = resolved.length === 0;
+          board.resolvedSummary.innerText = "解決済み（" + resolved.length + "件）";
+        });
+
+        // 未解決の件数（ヘッダーのボタンと、ボードの見出し）。1件以上あれば赤で目立たせる
+        var countEl = document.getElementById("blockers-count");
+        countEl.innerText = open.length;
+        countEl.classList.toggle("has-open", open.length > 0);
+        document.querySelectorAll(".blockers-open-label").forEach(function (el) {
+          el.innerText = "未解決 " + open.length + "件";
+        });
+      }
+
+      document.querySelectorAll(".blocker-board").forEach(setupBoard);
+      renderBoards();
+
+      var blockersDialog = document.getElementById("blockers-dialog");
+      document.getElementById("blockers-btn").addEventListener("click", function () {
+        blockersDialog.showModal();
+      });
+      document.getElementById("blockers-close").addEventListener("click", function () {
+        blockersDialog.close();
+      });
 
       // 使う関数や変数をすべて用意し終えてから、メンバー一覧を読み、最初の接続を始める
       loadMembers();

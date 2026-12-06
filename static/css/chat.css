@@ -305,7 +305,8 @@ form#composer {
 }
 
 /* メンバー一覧と招待のダイアログ */
-#members-dialog {
+#members-dialog,
+#blockers-dialog {
   width: min(360px, calc(100% - 32px));
   padding: 18px 20px;
   border: none;
@@ -315,7 +316,8 @@ form#composer {
 }
 
 /* ダイアログの後ろを暗くする（::backdrop はダイアログの後ろ全体を覆う部分） */
-#members-dialog::backdrop {
+#members-dialog::backdrop,
+#blockers-dialog::backdrop {
   background: rgba(0, 0, 0, 0.3);
 }
 
@@ -821,6 +823,191 @@ form#composer {
   margin-top: 6px;
 }
 
+/* ---- 詰まりボード ---- */
+/* ダイアログ（狭い画面用）は一覧が長くなることがあるので、中でスクロールさせる */
+#blockers-dialog {
+  max-height: 80vh;
+  overflow-y: auto;
+}
+
+/* ヘッダーの「詰まり」ボタンの件数。未解決があるときは赤い丸にする */
+.blockers-count {
+  display: inline-block;
+  min-width: 18px;
+  padding: 0 5px;
+  border-radius: 9px;
+  background: var(--bubble-other);
+  color: var(--muted);
+  font-size: 11px;
+  text-align: center;
+}
+
+.blockers-count.has-open {
+  background: var(--danger);
+  color: #fff;
+}
+
+.blocker-form {
+  display: flex;
+  gap: 6px;
+}
+
+.blocker-form input {
+  flex: 1;
+  min-width: 0;
+  padding: 7px 10px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--card-bg);
+  color: var(--text);
+  font: inherit;
+  font-size: 13px;
+  outline: none;
+}
+
+.blocker-form input:focus {
+  border-color: var(--accent);
+}
+
+.blocker-form button {
+  flex-shrink: 0;
+  padding: 7px 12px;
+  border: none;
+  border-radius: 8px;
+  background: var(--accent);
+  color: #fff;
+  font: inherit;
+  font-size: 13px;
+  cursor: pointer;
+}
+
+.blocker-form button:hover {
+  background: var(--accent-dark);
+}
+
+.blocker-error {
+  min-height: 0;
+  margin: 6px 0 0;
+  color: var(--danger);
+  font-size: 12px;
+}
+
+.blocker-error:empty {
+  margin: 0;
+}
+
+.blocker-list {
+  list-style: none;
+  margin: 10px 0 0;
+  padding: 0;
+}
+
+.blocker-empty {
+  margin: 10px 0 0;
+  color: var(--muted);
+  font-size: 12px;
+}
+
+/* 未解決の1件。左の赤い線で「助けが要る」ことがわかるようにする */
+.blocker-item {
+  margin-bottom: 8px;
+  padding: 8px 10px;
+  border: 1px solid var(--border);
+  border-left: 3px solid var(--danger);
+  border-radius: 8px;
+  background: var(--card-bg);
+  font-size: 13px;
+}
+
+/* 解決済みは緑の線で、全体を薄くする */
+.blocker-item.resolved {
+  border-left-color: #2ecc71;
+  opacity: 0.7;
+}
+
+.blocker-title {
+  word-break: break-word;
+}
+
+.blocker-meta,
+.blocker-helper {
+  margin-top: 3px;
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.blocker-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 6px;
+}
+
+.blocker-btn {
+  padding: 3px 10px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: none;
+  color: var(--text);
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.blocker-btn:hover {
+  border-color: var(--accent);
+}
+
+.blocker-btn.primary {
+  border-color: var(--accent);
+  background: var(--accent);
+  color: #fff;
+}
+
+.blocker-btn.primary:hover {
+  background: var(--accent-dark);
+}
+
+/* 削除は押し間違えにくいよう、右端に小さく置く */
+.blocker-btn.delete {
+  margin-left: auto;
+  border-color: transparent;
+  color: var(--danger);
+}
+
+.blocker-btn.delete:hover {
+  background: var(--danger-bg);
+}
+
+.blocker-resolved {
+  margin-top: 6px;
+  font-size: 12px;
+}
+
+.blocker-resolved summary {
+  color: var(--muted);
+  cursor: pointer;
+}
+
+/* チャットの中のお知らせ（詰まりの登録や解決）。吹き出しではなく、真ん中に小さく出す */
+.message.system {
+  align-self: center;
+  align-items: center;
+  max-width: 90%;
+  padding: 4px 12px;
+  border-radius: 12px;
+  background: var(--bg);
+  color: var(--muted);
+  font-size: 12px;
+  text-align: center;
+  word-break: break-word;
+}
+
+.system-time {
+  margin-top: 2px;
+  font-size: 10px;
+}
+
 /* ---- PC（幅 900px 以上）：チャット画面だけ、画面いっぱいに広げて右にサイドバーを出す ----
    .app はプロジェクト一覧（home.html）でも使っているので、.chat-app を付けたチャット画面だけに効かせる */
 @media (min-width: 900px) {
@@ -841,9 +1028,10 @@ form#composer {
     overflow-y: auto; /* 中身が多いときは、サイドバーの中でスクロールする */
   }
 
-  /* 在室の帯とヘッダーの「メンバー」は、サイドバーと同じ内容なので PC では隠す */
+  /* 在室の帯とヘッダーの「メンバー」「詰まり」は、サイドバーと同じ内容なので PC では隠す */
   #presence-bar,
-  #members-btn {
+  #members-btn,
+  #blockers-btn {
     display: none;
   }
 
