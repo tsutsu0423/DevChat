@@ -53,6 +53,22 @@ type ChatMessage struct {
 	UserID   uint   // 誰が送ったか（Userのidを保存する）
 	Username string // 誰が送ったか（表示用のユーザー名）
 	RoomID   uint   // どの部屋のメッセージか
+	// メッセージの種類。空なら普通のメッセージ、"system" なら詰まりの登録や解決などのお知らせ
+	// （送った人の名前は UserID と Username に入れるが、吹き出しではなくお知らせの見た目で出し、削除はできない）
+	Kind string `gorm:"not null;default:''"`
+}
+
+// Blocker は詰まりボードの1件（「〇〇で詰まっています」）。解決すると ResolvedAt に時刻が入り、ボードの「解決済み」に移る。
+// gorm.Model を使わない（論理削除しない）のは、削除したら本当に消してよいものだから
+type Blocker struct {
+	ID         uint       `gorm:"primaryKey"`
+	RoomID     uint       `gorm:"index;not null"` // index：部屋を開くたびに、その部屋の詰まりを読むため
+	UserID     uint       `gorm:"not null"`       // 詰まっている人（登録した人）。解決できるのはこの人だけ
+	Title      string     `gorm:"not null"`       // 何に詰まっているかの一行
+	HelperID   *uint      // 「見ます」と手を挙げた人。まだ誰もいなければ nil
+	ResolvedAt *time.Time // 解決した時刻。未解決なら nil
+	CreatedAt  time.Time
+	UpdatedAt  time.Time
 }
 
 func init() {
@@ -66,7 +82,7 @@ func init() {
 	}
 
 	// structの定義に合わせてDBテーブルを自動作成・更新
-	db.AutoMigrate(&User{}, &Room{}, &ChatMessage{}, &RoomMember{})
+	db.AutoMigrate(&User{}, &Room{}, &ChatMessage{}, &RoomMember{}, &Blocker{})
 
 	// 以前は部屋名を重複禁止にしていた。上の struct から unique を外しても、
 	// AutoMigrate は DB に残っている制約を消すとは限らないので、ここで消す。

@@ -23,6 +23,7 @@ type BroadcastMsg struct {
 	Content  string
 	UserID   uint
 	Username string
+	Kind     string // 空なら普通のメッセージ、"system" なら詰まりの登録などのお知らせ（ChatMessage.Kind）
 }
 
 // WSMessage はWebSocketでやり取りするJSONメッセージの共通フォーマット
@@ -51,6 +52,13 @@ type WSMessage struct {
 
 	// ブラウザからの「状況を変えたい」（type が "setStatus"）で使う。いまやっていることの一行は Content に入れる
 	Status string `json:"status,omitempty"`
+
+	// メッセージの種類（type が "chat" のとき）。"system" なら詰まりの登録などのお知らせ
+	Kind string `json:"kind,omitempty"`
+
+	// 詰まりボードで使う。"blockers" は一覧をまとめて（入室したとき）、"blocker" は1件が増えたか変わったとき
+	Blockers []BlockerView `json:"blockers,omitempty"`
+	Blocker  *BlockerView  `json:"blocker,omitempty"`
 }
 
 // RoomView はホーム画面（/rooms）がJSONで返す部屋1件分の情報
@@ -249,6 +257,7 @@ func main() {
 
 			db.Where("room_id = ?", room.ID).Delete(&ChatMessage{})
 			db.Where("room_id = ?", room.ID).Delete(&RoomMember{})
+			db.Where("room_id = ?", room.ID).Delete(&Blocker{})
 			db.Delete(&room)
 
 			c.Status(http.StatusNoContent)
@@ -374,6 +383,9 @@ func main() {
 			kickFromRoom(room.ID, currentUserID, "この部屋を抜けました")
 			c.Status(http.StatusNoContent)
 		})
+
+		// 詰まりボード（blockers.go）
+		registerBlockerRoutes(authorized)
 
 		// 部屋ごとのチャット画面（メンバーだけ）
 		authorized.GET("/rooms/:id", func(c *gin.Context) {
