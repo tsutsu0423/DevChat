@@ -17,6 +17,7 @@ Go 製のリアルタイムチャットアプリケーションです。部屋�
 - タイピングインジケーター
 - 在室一覧の表示（誰が今この部屋を開いているか。メンバー一覧にも在室の印を付ける）
 - 状況ステータス（作業中、詰まり中、休憩、仮眠中と、いまやっていることの一行。どのくらい続いているかも出す）。在室の帯の自分の名前を押して変える。部屋ごとに保存し、不在のあいだもメンバー一覧から見える
+- 詰まり（ブロッカー）ボード：何に詰まっているかを登録すると、未解決の一覧に残る。ほかのメンバーは「見ます」で手を挙げられ（先に押した1人だけ）、解決にできるのは登録した本人だけ。登録すると自分の状況が「詰まり中」になり、未解決がなくなると「作業中」に戻る。登録・「見ます」・解決はチャットにもお知らせとして残る
 - 自動の「離席中」（PC を10分操作していないか画面がロックされたら、名前を薄くして「離席中」と出す。選んだ状況は消さない）。ブラウザの Idle Detection API を使うので、本人が許可したときだけ動く（Chrome、Edge のみ。許可がなければ何もしない）
 - 連投対策のレート制限（1接続あたり 0.5 秒に1通）
 - 部屋が削除されたとき、在室中のユーザーをホームに戻す通知
@@ -174,6 +175,11 @@ docker compose logs -f app
 | POST | `/rooms/:id/members` | ユーザー名でメンバーを招待する（作成者のみ） | メンバー |
 | DELETE | `/rooms/:id/members/:userID` | メンバーを外す（作成者のみ。作成者自身は外せない）。開いている接続も切る | メンバー |
 | POST | `/rooms/:id/leave` | 自分から部屋を抜ける（作成者は抜けられない）。開いている接続も切る | メンバー |
+| POST | `/rooms/:id/blockers` | 詰まりを登録する（`title`、100文字まで） | メンバー |
+| POST | `/rooms/:id/blockers/:bid/claim` | 「見ます」。もう一度押すと取り下げる | 登録した本人以外のメンバー |
+| POST | `/rooms/:id/blockers/:bid/resolve` | 解決にする | 登録した本人 |
+| POST | `/rooms/:id/blockers/:bid/reopen` | 未解決に戻す | 登録した本人 |
+| DELETE | `/rooms/:id/blockers/:bid` | 詰まりを削除する | 登録した本人、部屋の作成者 |
 
 未ログインで認証が必要なページに来た場合は `/login` にリダイレクトします。「メンバー」の欄のパスは、部屋のメンバーでなければ、部屋があっても 404 を返します（部屋があることを他人に知られないため）。
 
@@ -187,7 +193,9 @@ docker compose logs -f app
 | サーバー → ブラウザ | `history` | 接続直後の履歴。新しい50件を古い順の配列（`messages`）でまとめて送り、さらに古いものがあれば `hasMore` が true |
 | サーバー → ブラウザ | `olderHistory` | `loadOlder` への返事。形は `history` と同じ |
 | サーバー → ブラウザ | `missed` | 再接続（`/rooms/:id/ws?after=<表示済みの一番新しいID>`）したときの、切れていた間のメッセージ（古い順）。50件を超えていたら、代わりに `reset: true` 付きの `history` を送り、ブラウザは表示を作り直す |
-| サーバー → ブラウザ | `chat` | 新しいメッセージ（ID、本文、送信者、投稿時刻。時刻は RFC 3339 の UTC） |
+| サーバー → ブラウザ | `chat` | 新しいメッセージ（ID、本文、送信者、投稿時刻。時刻は RFC 3339 の UTC）。`kind` が `system` なら詰まりの登録や解決のお知らせ（削除できない） |
+| サーバー → ブラウザ | `blockers` | 詰まりボードの一覧（未解決すべてと、新しい解決済み10件）。入室したときに送る |
+| サーバー → ブラウザ | `blocker` / `blockerDeleted` | 詰まりが1件増えた・変わった（`blocker`）、削除された（`id`） |
 | サーバー → ブラウザ | `presence` | 在室一覧（`users`：id、username と、状況を設定していれば status、statusText、statusAt、離席中なら idle）と人数（`count`）。人数はユーザーの人数で、同じ人がタブを複数開いていても1人。入退室と状況の変更のたびに全員に送る |
 | サーバー → ブラウザ | `typing` / `stopTyping` | だれが入力中か |
 | サーバー → ブラウザ | `delete` | 削除されたメッセージの ID |
@@ -203,14 +211,15 @@ docker compose logs -f app
 
 ## データモデル
 
-GORM の `AutoMigrate` が起動時にテーブルを作ります。`room_members` 以外のテーブルには `gorm.Model` の `id`、`created_at`、`updated_at`、`deleted_at` が付きます（削除は論理削除です）。`room_members` は、外したメンバーを再び招待できるよう、行を本当に消します。
+GORM の `AutoMigrate` が起動時にテーブルを作ります。`room_members` と `blockers` 以外のテーブルには `gorm.Model` の `id`、`created_at`、`updated_at`、`deleted_at` が付きます（削除は論理削除です）。`room_members` は、外したメンバーを再び招待できるよう、行を本当に消します。
 
 | テーブル | 主な列 | 制約 |
 |---------|-------|------|
 | `users` | `username`、`password`（bcrypt ハッシュ） | `username` は一意 |
 | `rooms` | `name`、`created_by`（ユーザー ID） | なし（招待制なので、同じ名前の部屋があってよい） |
 | `room_members` | `room_id`、`user_id`、`created_at`、`status`、`status_text`、`status_at` | (`room_id`, `user_id`) は一意。`user_id` にインデックス |
-| `chat_messages` | `content`、`user_id`、`username`、`room_id` | 履歴を速く読むためのインデックス（`room_id`, `id`） |
+| `chat_messages` | `content`、`user_id`、`username`、`room_id`、`kind`（空か `system`） | 履歴を速く読むためのインデックス（`room_id`, `id`） |
+| `blockers` | `room_id`、`user_id`、`title`、`helper_id`、`resolved_at` | `room_id` にインデックス。削除は行を本当に消す |
 
 ## 並行処理の設計
 
@@ -331,6 +340,6 @@ docker compose start app
 
 ## 今後の予定
 
-- 詰まり（ブロッカー）ボード、締切カウントダウンとフェーズ表示、不在中の会話の要約（Amazon Bedrock）
+- 締切カウントダウンとフェーズ表示、不在中の会話の要約（Amazon Bedrock）
 - GitHub Webhook 連携（push、PR、CI の通知を部屋に流す）
 - 部屋一覧のリアルタイム化（今は5秒ごとのポーリング）
