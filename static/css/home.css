@@ -119,7 +119,7 @@ main {
 }
 
 .room-delete:hover {
-  background: var(--danger);
+  background: var(--danger-solid);
   color: #fff;
 }
 
