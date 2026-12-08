@@ -135,8 +135,8 @@ GoChat/
 
 ```bash
 # 1. リポジトリを取得する
-git clone https://github.com/tsutsu0423/GoChat.git
-cd GoChat
+git clone https://github.com/tsutsu0423/DevChat.git
+cd DevChat
 
 # 2. .env を作る（上の表を参照）
 
