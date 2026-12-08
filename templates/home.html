@@ -7,6 +7,8 @@
     <link rel="stylesheet" href="/static/css/base.css" />
     <link rel="stylesheet" href="/static/css/chat.css" />
     <link rel="stylesheet" href="/static/css/home.css" />
+    <!-- ライトとダークを決める。画面が描かれる前に色を決めたいので、body ではなく head で読む -->
+    <script src="/static/js/theme.js?v=1"></script>
   </head>
 
   <body>
@@ -14,6 +16,8 @@
       <header>
         <h1>プロジェクト一覧</h1>
         <div class="header-right">
+          <!-- ライトとダークの切り替え（中身の記号と説明は theme.js が入れる） -->
+          <button type="button" class="theme-toggle" aria-label="表示の色を切り替える"></button>
           <form method="POST" action="/logout" class="logout-form">
             <button type="submit">ログアウト</button>
           </form>
