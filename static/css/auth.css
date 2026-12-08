@@ -15,12 +15,20 @@ body {
   padding: 32px 28px 24px;
   background: var(--card-bg);
   border-radius: 12px;
-  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.08);
+  box-shadow: var(--shadow);
+  position: relative; /* 中のテーマ切り替えボタンを、このカードの右上に置くための基準にする */
+}
+
+/* ライトとダークの切り替えボタン（見た目は base.css の .theme-toggle）。カードの右上に置く */
+.auth-theme-toggle {
+  position: absolute;
+  top: 14px;
+  right: 14px;
 }
 
 .brand {
   margin: 0;
-  color: var(--accent);
+  color: var(--accent-text);
   font-size: 22px;
   font-weight: 700;
   text-align: center;
@@ -111,7 +119,7 @@ body {
 }
 
 .switch a {
-  color: var(--accent);
+  color: var(--accent-text);
   text-decoration: none;
 }
 
