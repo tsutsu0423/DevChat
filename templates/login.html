@@ -6,10 +6,14 @@
     <title>ログイン | DevChat</title>
     <link rel="stylesheet" href="/static/css/base.css" />
     <link rel="stylesheet" href="/static/css/auth.css" />
+    <!-- ライトとダークを決める。画面が描かれる前に色を決めたいので、body ではなく head で読む -->
+    <script src="/static/js/theme.js?v=1"></script>
   </head>
 
   <body>
     <main class="auth-card">
+      <!-- ライトとダークの切り替え（中身の記号と説明は theme.js が入れる）。カードの右上に置く -->
+      <button type="button" class="theme-toggle auth-theme-toggle" aria-label="表示の色を切り替える"></button>
       <p class="brand">DevChat</p>
       <p class="tagline">チーム開発のための作業部屋</p>
 
