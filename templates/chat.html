@@ -6,41 +6,276 @@
     <title>{{.RoomName}} | DevChat</title>
     <!-- ?v= は版の番号。番号を変えると、ブラウザは「別のファイル」とみなして必ず読み直す
          （以前の版の CSS を覚えているブラウザでも、新しい CSS が使われるようにするため） -->
-    <link rel="stylesheet" href="/static/css/base.css?v=2" />
-    <link rel="stylesheet" href="/static/css/chat.css?v=2" />
+    <link rel="stylesheet" href="/static/css/base.css?v=6" />
+    <link rel="stylesheet" href="/static/css/chat.css?v=13" />
   </head>
 
-  <body>
-    <div class="app">
+  <!-- data-is-owner：自分がこの部屋の作成者か（"true" か "false"）。JavaScript が読む -->
+  <body data-is-owner="{{.IsOwner}}">
+    <!-- chat-app：チャット画面の目印。プロジェクト一覧も .app を使っているので、PC で広げる設定はこれが付いた画面だけに効かせる -->
+    <div class="app chat-app">
       <header>
         <!-- 見出し（h1）は「このページは何か」を表すので、戻るリンクとは分けてプロジェクト名を入れる -->
         <a href="/" class="leave-link">← 退室</a>
         <h1 class="room-title" title="{{.RoomName}}">{{.RoomName}}</h1>
         <div class="header-right">
           <span id="online-count">--人</span>
+          <!-- 狭い画面用の詰まりボードのボタン（PC ではサイドバーにあるので隠す）。未解決の件数を出す -->
+          <button type="button" id="blockers-btn" class="header-btn">詰まり <span id="blockers-count" class="blockers-count"></span></button>
+          <button type="button" id="members-btn" class="header-btn">メンバー</button>
           <form method="POST" action="/logout" class="logout-form">
             <button type="submit">ログアウト</button>
           </form>
         </div>
       </header>
 
-      <div id="messages"></div>
-      <p id="typing-indicator"></p>
-      <!-- 送信できなかったときの理由を出す場所（role="status" で読み上げソフトにも伝わる） -->
-      <p id="composer-notice" role="status"></p>
+      <!-- ヘッダーの下を「チャットの列」と「サイドバー」に分ける。
+           サイドバーは PC（幅 900px 以上）でだけ出す（chat.css の @media）。狭い画面では今までどおり1列 -->
+      <div class="app-body">
+        <main class="chat-main">
+          <!-- 在室一覧：今この部屋を開いている人を並べる（サーバーの presence で書き換える）。PC ではサイドバーに出すので隠す -->
+          <div id="presence-bar" aria-label="在室中のメンバー"></div>
 
-      <form id="composer">
-        <!-- 複数行で書けるよう textarea にする。rows="1" で最初は1行の高さ（入力に合わせて伸びる） -->
-        <textarea placeholder="メッセージを入力（Shift+Enter で改行）" id="text" rows="1"></textarea>
-        <button type="submit" id="send-btn" aria-label="送信">➤</button>
-      </form>
+          <div id="messages"></div>
+          <p id="typing-indicator"></p>
+          <!-- 送信できなかったときの理由を出す場所（role="status" で読み上げソフトにも伝わる） -->
+          <p id="composer-notice" role="status"></p>
+
+          <form id="composer">
+            <!-- 複数行で書けるよう textarea にする。rows="1" で最初は1行の高さ（入力に合わせて伸びる） -->
+            <textarea placeholder="メッセージを入力（Shift+Enter で改行）" id="text" rows="1"></textarea>
+            <button type="submit" id="send-btn" aria-label="送信">➤</button>
+          </form>
+        </main>
+
+        <aside class="sidebar" aria-label="プロジェクトの情報">
+          <!-- 締切とフェーズ（あとで作る。タブを切り替えても常に見えるよう、タブの上に置く） -->
+          <section class="sidebar-deadline">
+            <h2 class="sidebar-heading">締切とフェーズ</h2>
+            <p class="sidebar-placeholder">準備中です</p>
+          </section>
+
+          <!-- タブ。role="tab" などは、読み上げソフトに「タブ」だと伝えるための印 -->
+          <div class="sidebar-tabs" role="tablist">
+            <button type="button" role="tab" id="tab-team" aria-controls="panel-team" aria-selected="true">チーム</button>
+            <button type="button" role="tab" id="tab-github" aria-controls="panel-github" aria-selected="false">GitHub</button>
+          </div>
+
+          <div class="sidebar-panel" id="panel-team" role="tabpanel" aria-labelledby="tab-team">
+            <section class="sidebar-section">
+              <h2 class="sidebar-heading">自分の状況</h2>
+              <div id="my-status" class="my-status"></div>
+              <button type="button" id="my-status-btn" class="sidebar-btn">状況を変える</button>
+            </section>
+
+            <!-- 詰まり（ブロッカー）ボード。中身は JavaScript の setupBoard が作る。
+                 助けが要るものなので、メンバー一覧より上に置く -->
+            <section class="sidebar-section">
+              <h2 class="sidebar-heading">詰まりボード <span class="sidebar-count blockers-open-label"></span></h2>
+              <div class="blocker-board"></div>
+            </section>
+
+            <section class="sidebar-section">
+              <h2 class="sidebar-heading">メンバー <span id="side-member-count" class="sidebar-count"></span></h2>
+              <ul id="side-member-list" class="side-member-list"></ul>
+              <!-- 招待、外す、抜けるは、メンバーのダイアログで行う（同じ入力欄を2か所に作らないため） -->
+              <button type="button" id="side-members-btn" class="sidebar-btn">{{if .IsOwner}}＋ 招待・メンバーの管理{{else}}メンバーの管理{{end}}</button>
+            </section>
+
+          </div>
+
+          <!-- hidden：最初は隠しておき、タブを押したら出す -->
+          <div class="sidebar-panel" id="panel-github" role="tabpanel" aria-labelledby="tab-github" hidden>
+            <section class="sidebar-section">
+              <h2 class="sidebar-heading">GitHub</h2>
+              <p class="sidebar-placeholder">GitHub 連携は準備中です。push、プルリクエスト、CI の結果がここに新しい順に並びます。</p>
+            </section>
+          </div>
+        </aside>
+      </div>
     </div>
 
+    <!-- メンバー一覧と招待。<dialog> はブラウザに最初からある「小さな画面」の部品で、
+         showModal() で開くと後ろが暗くなり、Esc キーで閉じられる -->
+    <dialog id="members-dialog" aria-labelledby="members-title">
+      <div class="dialog-head">
+        <h2 id="members-title">メンバー</h2>
+        <button type="button" id="members-close" class="dialog-close" aria-label="閉じる">×</button>
+      </div>
+
+      <ul id="member-list"></ul>
+
+      <!-- 招待できるのは作成者だけなので、作成者にだけ入力欄を出す（サーバー側でも必ず確かめている） -->
+      {{if .IsOwner}}
+      <form id="invite-form" class="invite-form">
+        <label for="invite-username">ユーザー名で招待</label>
+        <div class="invite-row">
+          <input type="text" id="invite-username" placeholder="招待する人のユーザー名" autocomplete="off" required />
+          <button type="submit">招待</button>
+        </div>
+        <p id="invite-result" role="status"></p>
+      </form>
+      {{else}}
+      <!-- 作成者以外は、自分から抜けられる（作成者は抜けられないので出さない） -->
+      <button type="button" id="leave-btn" class="leave-room-btn">この部屋を抜ける</button>
+      {{end}}
+      <p id="members-error" class="members-error" role="status"></p>
+    </dialog>
+
+    <!-- 詰まりボード（狭い画面用。中身はサイドバーと同じく setupBoard が作る） -->
+    <dialog id="blockers-dialog" aria-labelledby="blockers-title">
+      <div class="dialog-head">
+        <h2 id="blockers-title">詰まりボード <span class="sidebar-count blockers-open-label"></span></h2>
+        <button type="button" id="blockers-close" class="dialog-close" aria-label="閉じる">×</button>
+      </div>
+      <div class="blocker-board"></div>
+    </dialog>
+
+    <!-- 自分の状況を変えるダイアログ（在室の帯の、自分の名前を押すと開く） -->
+    <dialog id="status-dialog" aria-labelledby="status-title">
+      <div class="dialog-head">
+        <h2 id="status-title">自分の状況</h2>
+        <button type="button" id="status-close" class="dialog-close" aria-label="閉じる">×</button>
+      </div>
+      <form id="status-form">
+        <!-- 状況の選択肢。押したボタンに selected を付け、保存のときにその data-status を送る -->
+        <div class="status-options" role="group" aria-label="状況">
+          <button type="button" data-status="working"><span class="status-dot" data-status="working"></span>作業中</button>
+          <button type="button" data-status="stuck"><span class="status-dot" data-status="stuck"></span>詰まり中</button>
+          <button type="button" data-status="break"><span class="status-dot" data-status="break"></span>休憩</button>
+          <button type="button" data-status="sleep"><span class="status-dot" data-status="sleep"></span>仮眠中</button>
+          <button type="button" data-status=""><span class="status-dot"></span>なし</button>
+        </div>
+        <label for="status-text" class="status-text-label">いまやっていること（50文字まで）</label>
+        <!-- maxlength は hub.go の maxStatusTextLen と同じ値にする -->
+        <input type="text" id="status-text" maxlength="50" autocomplete="off" placeholder="例：ログイン画面と API をつなぐ" />
+        <p id="status-error" class="members-error" role="status"></p>
+        <button type="submit" class="status-save">保存</button>
+      </form>
+
+      <!-- 自動の「離席中」。ブラウザの許可が要るので、本人がチェックを入れたときだけ動く（保存ボタンとは別に、すぐ効く） -->
+      <div class="idle-setting">
+        <label>
+          <input type="checkbox" id="idle-toggle" />
+          PC を10分操作していないとき「離席中」と表示する
+        </label>
+        <p id="idle-note" class="idle-note"></p>
+      </div>
+    </dialog>
+
     <script>
+      // ---- WebSocket の接続と自動再接続 ----
       // 今開いているページのパス（例: /rooms/3）に "/ws" を足すだけで
       // そのままそのルーム専用のWebSocketエンドポイント（/rooms/3/ws）になる
       var wsScheme = window.location.protocol === "https:" ? "wss://" : "ws://";
-      var ws = new WebSocket(wsScheme + window.location.host + window.location.pathname + "/ws");
+      var wsURL = wsScheme + window.location.host + window.location.pathname + "/ws";
+      var ws = null;
+
+      // 自分から閉じた（ページを離れた、外された、部屋が消えた）ときは true にして、再接続しない
+      var closedOnPurpose = false;
+      // 何回続けて再接続に失敗したか（待つ時間を決めるのに使う。つながったら 0 に戻す）
+      var reconnectAttempts = 0;
+      var reconnectTimer = null;
+      // 画面に出ているメッセージの中で一番新しい ID。再接続のときに「ここまでは表示済み」とサーバーに伝える
+      var newestID = 0;
+
+      function connect() {
+        clearTimeout(reconnectTimer);
+        // 2回目以降の接続では ?after= を付けて、切れていた間のメッセージだけを送ってもらう
+        var url = newestID > 0 ? wsURL + "?after=" + newestID : wsURL;
+        var opened = false;
+        ws = new WebSocket(url);
+
+        ws.onopen = function () {
+          opened = true;
+          reconnectAttempts = 0;
+          setConnected(true);
+          // サーバーは新しい接続を「席にいる」として扱うので、離席中につなぎ直したときは伝え直す
+          if (isIdle) wsSend({ type: "idle" });
+        };
+
+        ws.onmessage = handleMessage;
+
+        ws.onclose = function () {
+          if (closedOnPurpose) return;
+          setConnected(false);
+          if (opened) {
+            // つながっていた接続が切れた（スリープ、Wi-Fi の切り替え、サーバーの更新など）
+            scheduleReconnect();
+          } else {
+            // つなぐこと自体に失敗した。サーバーが止まっているだけか、
+            // そもそも入れなくなった（外された、部屋が消えた、ログインが切れた）のかを確かめる
+            checkAccessThenReconnect();
+          }
+        };
+      }
+
+      // 待つ時間を 1秒 → 2秒 → 4秒 … と倍に延ばし、30秒で頭打ちにする（指数バックオフ）。
+      // サーバーが止まっている間に、短い間隔で何度もつなぎにいかないようにするため。
+      // さらに 0.5〜1倍のばらつきを掛けて、サーバーが戻った瞬間に全員が同時につなぎ直して、
+      // また負荷で落ちる、ということが起きにくいようにする
+      function scheduleReconnect() {
+        var base = Math.min(30000, 1000 * Math.pow(2, reconnectAttempts));
+        var delay = base * (0.5 + Math.random() * 0.5);
+        reconnectAttempts++;
+        clearTimeout(reconnectTimer);
+        reconnectTimer = setTimeout(connect, delay);
+      }
+
+      // この部屋の画面をもう一度取りに行って、入れる状態かを確かめる
+      function checkAccessThenReconnect() {
+        fetch(window.location.pathname, { method: "GET" })
+          .then(function (res) {
+            if (res.redirected && res.url.indexOf("/login") !== -1) {
+              // ログインが切れていた（認証のミドルウェアが /login に転送した）
+              closedOnPurpose = true;
+              location.href = "/login";
+            } else if (res.status === 404) {
+              // メンバーから外された、または部屋が削除された
+              closedOnPurpose = true;
+              alert("この部屋に入れなくなりました");
+              location.href = "/";
+            } else {
+              scheduleReconnect(); // 入れるはずなので、サーバーが戻るのを待ってつなぎ直す
+            }
+          })
+          .catch(function () {
+            scheduleReconnect(); // サーバーに届かない（止まっている、ネットが切れている）
+          });
+      }
+
+      // つながっているかどうかを画面に出す。切れている間は送信ボタンを押せなくする
+      function setConnected(connected) {
+        var countEl = document.getElementById("online-count");
+        countEl.classList.toggle("offline", !connected);
+        if (!connected) {
+          countEl.innerText = "再接続中…";
+          // 切れている間は「入力中」の知らせが届かないので、残っている表示を消しておく
+          typingUsers = {};
+          updateTypingIndicator();
+          // 在室一覧も、切れている間は正しいかわからないので消す（つながり直すと届き直す）
+          presentUsers = [];
+          renderPresence();
+          renderMembers();
+        }
+        document.getElementById("send-btn").disabled = !connected;
+      }
+
+      // つながっているときだけ送る（切れている間に send を呼ぶとエラーになるため）
+      function wsSend(obj) {
+        if (!ws || ws.readyState !== WebSocket.OPEN) return false;
+        ws.send(JSON.stringify(obj));
+        return true;
+      }
+
+      // ネットが戻ったら、待ち時間を待たずにすぐつなぎ直す
+      window.addEventListener("online", function () {
+        if (closedOnPurpose) return;
+        if (!ws || ws.readyState === WebSocket.CLOSED) {
+          reconnectAttempts = 0;
+          connect();
+        }
+      });
 
       // ページ遷移・タブを閉じる・戻る操作など、このページを離れるあらゆる
       // タイミングで明示的にWebSocketを閉じる。
@@ -48,7 +283,9 @@
       // ブラウザや状況によってはすぐに閉じられず、サーバー側の在室人数が
       // 減らないままになることがあるため、ここで確実に閉じておく。
       window.addEventListener("pagehide", function () {
-        ws.close();
+        closedOnPurpose = true;
+        clearTimeout(reconnectTimer);
+        if (ws) ws.close();
       });
 
       // 自分のユーザーID（サーバーから "me" メッセージで受け取って保存する）
@@ -108,9 +345,44 @@
 
       // メッセージ1件分の要素を作る（画面にはまだ入れない）
       // m: サーバーから届いたメッセージ { id, content, userID, username, createdAt }
+      // ---- 人ごとの名前の色 ----
+      // ユーザー ID から色を1つ決める（同じ人は、どの画面でもいつも同じ色になる）。
+      // 濃すぎると目に強いので、チャット欄の白い背景で読みやすさの基準（コントラスト比 4.5）を
+      // ぎりぎり満たすくらいの明るさにしている（帯の灰色の背景では 4.1〜4.3 で、少し下回る）。
+      // 赤は「エラー」「詰まり中」と紛らわしいので使わない。青緑や藍色は、青や緑と見分けにくかったので外した
+      // （青、緑、紫、オレンジ、ピンク、茶の6色）
+      var NAME_COLORS = ["#3478c6", "#2a8452", "#9354c0", "#b05f15", "#c4427a", "#8a6a5c"];
+      function nameColor(userID) {
+        return NAME_COLORS[userID % NAME_COLORS.length];
+      }
+
+      // 名前の部品を作る（その人の色）
+      function createNameEl(userID, text) {
+        var el = document.createElement("span");
+        el.className = "user-name";
+        el.style.color = nameColor(userID);
+        el.innerText = text; // innerText なので、名前に < などがあってもタグとして動かない
+        return el;
+      }
+
       function createMessageEl(m) {
         var id = m.id;
         var isMine = m.userID === currentUserID;
+
+        // 詰まりの登録や解決などのお知らせは、吹き出しではなく真ん中に小さく出す（削除ボタンも付けない）
+        if (m.kind === "system") {
+          var sys = document.createElement("div");
+          sys.className = "message system";
+          sys.setAttribute("data-id", id);
+          var sysText = document.createElement("span");
+          sysText.innerText = m.content; // innerText なので、詰まりの文に < などがあってもタグとして動かない
+          sys.appendChild(sysText);
+          var sysTime = document.createElement("span");
+          sysTime.className = "system-time";
+          sysTime.innerText = formatTime(m.createdAt);
+          sys.appendChild(sysTime);
+          return sys;
+        }
 
         var div = document.createElement("div");
         div.className = "message " + (isMine ? "mine" : "theirs");
@@ -118,7 +390,17 @@
 
         var meta = document.createElement("div");
         meta.className = "meta";
-        meta.innerText = (isMine ? "自分" : m.username) + " ・ " + formatTime(m.createdAt);
+        // 名前（人ごとの色）と時刻（今までどおり薄いグレー）を分けて、名前が目に入るようにする。
+        // 自分のメッセージは右に寄っていて見分けられるので、「自分」は色を付けず濃い文字にする
+        if (isMine) {
+          var me = document.createElement("span");
+          me.className = "user-name";
+          me.innerText = "自分";
+          meta.appendChild(me);
+        } else {
+          meta.appendChild(createNameEl(m.userID, m.username));
+        }
+        meta.appendChild(document.createTextNode(" ・ " + formatTime(m.createdAt)));
         div.appendChild(meta);
 
         var row = document.createElement("div");
@@ -136,7 +418,7 @@
           btn.innerText = "削除";
           btn.onclick = function () {
             // 削除リクエストをJSON形式でサーバーに送る
-            ws.send(JSON.stringify({ type: "delete", id: id }));
+            wsSend({ type: "delete", id: id });
           };
           row.appendChild(btn);
         }
@@ -159,6 +441,7 @@
         messagesEl.appendChild(createMessageEl(m));
         if (follow) scrollToBottom();
         if (oldestID === 0) oldestID = m.id;
+        if (m.id > newestID) newestID = m.id;
       }
 
       // 履歴（古い順に並んだ複数のメッセージ）を、まとめて1つの「入れ物」に作る。
@@ -187,8 +470,18 @@
 
       // 入室したときの履歴：一番下に入れて、最新が見える位置にする
       function showHistory(data) {
-        messagesEl.appendChild(buildFragment(data.messages || []));
+        var messages = data.messages || [];
+        if (data.reset) {
+          // 再接続したが、切れていた間のメッセージが多すぎた → 今の表示を消して最新の履歴で作り直す
+          messagesEl.innerHTML = "";
+          oldestID = 0;
+          newestID = 0;
+        }
+        messagesEl.appendChild(buildFragment(messages));
         scrollToBottom();
+        if (messages.length > 0) {
+          newestID = Math.max(newestID, messages[messages.length - 1].id); // 古い順なので、最後が一番新しい
+        }
         afterHistory(data);
       }
 
@@ -206,8 +499,8 @@
       // もっと古い履歴をサーバーに頼む
       function loadOlder() {
         if (!hasMoreHistory || loadingOlder || oldestID === 0) return;
+        if (!wsSend({ type: "loadOlder", before: oldestID })) return; // 切れている間は頼まない
         loadingOlder = true;
-        ws.send(JSON.stringify({ type: "loadOlder", before: oldestID }));
         // 返事が来なかったとき（通信の不調など）に、ずっと「読み込み中」のままにならないよう、
         // 5秒たったらもう一度頼めるようにする
         clearTimeout(loadingOlderTimer);
@@ -221,8 +514,8 @@
         if (messagesEl.scrollTop < 80) loadOlder();
       });
 
-      // サーバーからメッセージが届いた時の処理
-      ws.onmessage = function (msg) {
+      // サーバーからメッセージが届いた時の処理（connect の中で ws.onmessage に設定する）
+      function handleMessage(msg) {
         var data = JSON.parse(msg.data);
 
         if (data.type === "me") {
@@ -230,8 +523,19 @@
           // これ以降に届くメッセージの userID と比較して削除ボタンを出すか決める
           currentUserID = data.userID;
 
-        } else if (data.type === "userCount") {
-          document.getElementById("online-count").innerText = data.count + "人";
+        } else if (data.type === "presence") {
+          // 誰がこの部屋にいるか（人が入ったり出たりするたびに、全員分の一覧が届く）
+          document.getElementById("online-count").innerText = (data.count || 0) + "人";
+          presentUsers = data.users || [];
+          renderPresence();
+          // 一覧にない人が入ってきた（招待された直後など）ら、メンバー一覧を読み直す
+          var unknown = presentUsers.some(function (u) {
+            return !lastMembers.some(function (m) {
+              return m.id === u.id;
+            });
+          });
+          if (unknown) loadMembers();
+          renderMembers(); // メンバーのダイアログを開いていれば、在室の印も更新する
 
         } else if (data.type === "chat") {
           // メッセージが届いたらその人のタイピング表示を消す（送信完了したから）
@@ -246,6 +550,10 @@
         } else if (data.type === "olderHistory") {
           // 上にスクロールして頼んだ、古い履歴
           showOlderHistory(data);
+
+        } else if (data.type === "missed") {
+          // 再接続したときの、切れていた間のメッセージ（古い順）。下に足していく
+          (data.messages || []).forEach(appendMessage);
 
         } else if (data.type === "typing") {
           // 自分自身のタイピングは表示しない
@@ -263,17 +571,44 @@
           var el = document.querySelector("[data-id='" + data.id + "']");
           if (el) el.remove();
 
+        } else if (data.type === "blockers") {
+          // 詰まりボードの一覧（入室したとき、つなぎ直したとき）。今の表示と入れ替える
+          blockers = {};
+          (data.blockers || []).forEach(function (b) {
+            blockers[b.id] = b;
+          });
+          renderBoards();
+
+        } else if (data.type === "blocker") {
+          // 詰まりが1件増えた、または変わった（「見ます」、解決など）
+          blockers[data.blocker.id] = data.blocker;
+          renderBoards();
+
+        } else if (data.type === "blockerDeleted") {
+          delete blockers[data.id];
+          renderBoards();
+          // 削除で、部屋を開いていない人の状況が「作業中」に戻ることがあるので、メンバー一覧も読み直す
+          loadMembers();
+
         } else if (data.type === "error") {
           // サーバーが受け付けなかったときの理由（文字数オーバー、連投など）
           showNotice(data.content);
 
+        } else if (data.type === "removed") {
+          // メンバーから外された、または（別のタブで）自分から抜けた → ホームへ戻す
+          closedOnPurpose = true; // 再接続しない
+          ws.close();
+          if (!leaving) alert(data.content);
+          location.href = "/";
+
         } else if (data.type === "roomDeleted") {
           // 作成者がこの部屋を削除した → 全員をホームへ戻す
+          closedOnPurpose = true; // 再接続しない
           alert("この部屋は削除されました");
           ws.close();
           location.href = "/";
         }
-      };
+      }
 
       var text = document.getElementById("text");
       var noticeEl = document.getElementById("composer-notice");
@@ -320,6 +655,12 @@
         // 空白や改行だけなら送らない
         if (content.trim() === "") return;
 
+        // 接続が切れている間は送らない（入力した文は消さずに残すので、つながってから送り直せる）
+        if (!ws || ws.readyState !== WebSocket.OPEN) {
+          showNotice("接続が切れています。再接続してから送ってください");
+          return;
+        }
+
         // Array.from で1文字ずつに分けて数える（.length だと絵文字を2文字と数えてしまう）
         if (Array.from(content).length > MAX_MESSAGE_LEN) {
           showNotice("メッセージは" + MAX_MESSAGE_LEN + "文字以内にしてください");
@@ -335,8 +676,8 @@
 
         // 送信したら即座に stopTyping → タイマーが残っていてもキャンセル
         clearTimeout(typingTimer);
-        ws.send(JSON.stringify({ type: "stopTyping" }));
-        ws.send(JSON.stringify({ type: "chat", content: content }));
+        wsSend({ type: "stopTyping" });
+        wsSend({ type: "chat", content: content });
         text.value = "";
         resizeComposer();
       }
@@ -358,21 +699,650 @@
         resizeComposer();
 
         // typing を送信（サーバーが全員に中継する）
-        ws.send(JSON.stringify({ type: "typing" }));
+        wsSend({ type: "typing" });
 
         // 既存タイマーをリセットして2秒後に stopTyping を送る
         // キーを打ち続ける限りタイマーは延長され、止まったら2秒後に発火する
         clearTimeout(typingTimer);
         typingTimer = setTimeout(function () {
-          ws.send(JSON.stringify({ type: "stopTyping" }));
+          wsSend({ type: "stopTyping" });
         }, 2000);
       });
+
+      // ---- メンバー一覧と招待 ----
+      var membersDialog = document.getElementById("members-dialog");
+      var memberList = document.getElementById("member-list");
+      // この画面の URL（例: /rooms/3）に /members を足すと、この部屋のメンバーの API になる
+      var membersURL = window.location.pathname + "/members";
+      var membersError = document.getElementById("members-error");
+      // 自分がこの部屋の作成者か（body の data-is-owner 属性から読む。属性の値は文字列なので "true" と比べる）。
+      // ボタンを出すかどうかに使うだけで、外せるかどうかはサーバーが必ず確かめている
+      var IS_OWNER = document.body.dataset.isOwner === "true";
+
+      // ---- 在室一覧 ----
+      // 今この部屋にいるユーザー [{ id, username }, ...]（サーバーの presence で更新する）
+      var presentUsers = [];
+      var presenceBar = document.getElementById("presence-bar");
+
+      // その人が今この部屋にいるか
+      function isPresent(userID) {
+        return presentUsers.some(function (u) {
+          return u.id === userID;
+        });
+      }
+
+      // ---- 状況ステータス ----
+      // サーバーの値（hub.go の statusLabels）と、画面に出す名前の対応
+      var STATUS_LABELS = { working: "作業中", stuck: "詰まり中", break: "休憩", sleep: "仮眠中" };
+
+      // 今の状況になってからの時間を「25分」「2時間5分」の形にする（1分未満は「たった今」）
+      function formatElapsed(iso) {
+        if (!iso) return "";
+        var minutes = Math.floor((Date.now() - new Date(iso).getTime()) / 60000);
+        if (minutes < 1) return "たった今";
+        if (minutes < 60) return minutes + "分";
+        var hours = Math.floor(minutes / 60);
+        return hours + "時間" + (minutes % 60 > 0 ? (minutes % 60) + "分" : "");
+      }
+
+      // 「詰まり中 25分 · ログイン画面と API をつなぐ」のような1行の説明を作る（未設定なら空）。
+      // 離席中なら先頭に「離席中」を付ける（自分で選んだ状況は消さずに残す。
+      // 後ろに付けると、帯では長い一行に押されて「…」で隠れてしまうので先頭にする）
+      function statusSummary(u) {
+        var parts = [];
+        if (u.idle) parts.push("離席中");
+        if (u.status) {
+          var s = STATUS_LABELS[u.status] + " " + formatElapsed(u.statusAt);
+          if (u.statusText) s += " · " + u.statusText;
+          parts.push(s);
+        }
+        return parts.join(" · ");
+      }
+
+      // 状況の色の丸を作る（色は chat.css の .status-dot[data-status=...]）
+      function createStatusDot(status) {
+        var dot = document.createElement("span");
+        dot.className = "status-dot";
+        if (status) dot.dataset.status = status;
+        return dot;
+      }
+
+      // ヘッダーの下の帯に、在室中の人を「● 名前 状況」の形で並べる。
+      // 自分の分はボタンにして、押すと状況を変えるダイアログが開く
+      function renderPresence() {
+        renderMyStatus();
+        presenceBar.innerHTML = "";
+        presentUsers.forEach(function (u) {
+          var isMe = u.id === currentUserID;
+          var chip = document.createElement(isMe ? "button" : "span");
+          chip.className = "presence-chip" + (isMe ? " mine" : "") + (u.idle ? " idle" : "");
+          if (isMe) {
+            chip.type = "button";
+            chip.onclick = openStatusDialog;
+          }
+          chip.appendChild(createStatusDot(u.status));
+
+          // 名前はチャットと同じ色にして、帯とチャットで同じ人だとわかるようにする
+          chip.appendChild(createNameEl(u.id, isMe ? u.username + "（自分）" : u.username));
+
+          var summary = statusSummary(u);
+          if (summary) {
+            var st = document.createElement("span");
+            st.className = "presence-status";
+            st.innerText = summary;
+            chip.appendChild(st);
+          } else if (isMe) {
+            var hint = document.createElement("span");
+            hint.className = "presence-status";
+            hint.innerText = "状況を設定";
+            chip.appendChild(hint);
+          }
+          // 長い一行は帯では「…」で切れるので、マウスを乗せると全部見えるようにする
+          chip.title = u.username + (summary ? "：" + summary : "") + (isMe ? "（押すと状況を変えられます）" : "");
+          presenceBar.appendChild(chip);
+        });
+      }
+
+      // 「25分」などの経過時間を進めるため、1分ごとに描き直す
+      setInterval(function () {
+        renderPresence();
+        renderMembers();
+        renderBoards();
+      }, 60000);
+
+      var statusDialog = document.getElementById("status-dialog");
+      var statusTextInput = document.getElementById("status-text");
+      var statusError = document.getElementById("status-error");
+      var statusButtons = statusDialog.querySelectorAll(".status-options button");
+      var selectedStatus = "";
+
+      function selectStatus(status) {
+        selectedStatus = status;
+        statusButtons.forEach(function (b) {
+          b.classList.toggle("selected", b.dataset.status === status);
+        });
+      }
+      statusButtons.forEach(function (b) {
+        b.addEventListener("click", function () {
+          selectStatus(b.dataset.status);
+        });
+      });
+
+      // 今の自分の状況を入れてからダイアログを開く
+      function openStatusDialog() {
+        var me = presentUsers.find(function (u) {
+          return u.id === currentUserID;
+        }) || {};
+        selectStatus(me.status || "");
+        statusTextInput.value = me.statusText || "";
+        statusError.innerText = "";
+        statusDialog.showModal();
+      }
+
+      document.getElementById("status-form").addEventListener("submit", function (e) {
+        e.preventDefault();
+        // 送るだけで、画面はサーバーから届く presence で書き換わる（他の人と同じ道を通るので、ずれない）
+        if (!wsSend({ type: "setStatus", status: selectedStatus, content: statusTextInput.value })) {
+          statusError.innerText = "接続が切れています。つながり直してから保存してください";
+          return;
+        }
+        statusDialog.close();
+      });
+      document.getElementById("status-close").addEventListener("click", function () {
+        statusDialog.close();
+      });
+
+      // ---- 自動の「離席中」（Idle Detection API） ----
+      // ブラウザの Idle Detection API は、このページだけでなく PC 全体でマウスやキーボードが使われているかを教えてくれる
+      // （VS Code で作業している間はこのタブを触らないので、ページの上の操作だけでは判断できない）。
+      // 使う人の許可が要り、Chrome と Edge でしか使えない。許可がないときは何もしない（選んだ状況がそのまま出る）
+      var IDLE_THRESHOLD_MS = 10 * 60 * 1000; // 10分（API の決まりで、1分より短くはできない）
+      var IDLE_PREF_KEY = "devchat-idle"; // 本人がオフにしたことを覚えておく（localStorage はこのブラウザに残る小さな保存場所）
+      var idleToggle = document.getElementById("idle-toggle");
+      var idleNote = document.getElementById("idle-note");
+      var isIdle = false; // 今、離席中とサーバーに伝えているか
+      var idleAbort = null; // 見張りを止めるためのもの（AbortController）
+
+      function setIdle(idle) {
+        if (idle === isIdle) return;
+        isIdle = idle;
+        wsSend({ type: idle ? "idle" : "active" }); // 切れていたら送れないが、つながり直したときに onopen で伝え直す
+      }
+
+      // PC の操作の見張りを始める（許可をもらっているときだけ呼ぶ）
+      function startIdleDetection() {
+        if (idleAbort) return; // もう見張っている
+        idleAbort = new AbortController();
+        var detector = new IdleDetector();
+        detector.addEventListener("change", function () {
+          // しばらく操作がない（userState が idle）か、画面がロックされたら離席中
+          setIdle(detector.userState === "idle" || detector.screenState === "locked");
+        });
+        detector.start({ threshold: IDLE_THRESHOLD_MS, signal: idleAbort.signal }).catch(function () {
+          idleAbort = null;
+          idleToggle.checked = false;
+          idleNote.innerText = "離席の判定を始められませんでした";
+        });
+      }
+
+      function stopIdleDetection() {
+        if (idleAbort) idleAbort.abort();
+        idleAbort = null;
+        setIdle(false); // 見張りをやめたら、席にいる扱いに戻す
+      }
+
+      if (!("IdleDetector" in window)) {
+        // Firefox や Safari などでは使えない
+        idleToggle.disabled = true;
+        idleNote.innerText = "このブラウザでは使えません（Chrome、Edge で使えます）";
+      } else {
+        // 前に許可していて、本人がオフにしていなければ、開いたときから見張る
+        navigator.permissions
+          .query({ name: "idle-detection" })
+          .then(function (result) {
+            if (result.state === "granted" && localStorage.getItem(IDLE_PREF_KEY) !== "off") {
+              idleToggle.checked = true;
+              startIdleDetection();
+            }
+          })
+          .catch(function () {});
+
+        idleToggle.addEventListener("change", function () {
+          idleNote.innerText = "";
+          if (!idleToggle.checked) {
+            localStorage.setItem(IDLE_PREF_KEY, "off");
+            stopIdleDetection();
+            return;
+          }
+          // 許可を求めるダイアログは、ボタンなどを押した直後にしか出せない決まりなので、ここで求める
+          IdleDetector.requestPermission()
+            .then(function (state) {
+              if (state === "granted") {
+                localStorage.removeItem(IDLE_PREF_KEY);
+                startIdleDetection();
+              } else {
+                idleToggle.checked = false;
+                idleNote.innerText = "許可されませんでした（アドレスバーの左のアイコンから、サイトの設定で許可できます）";
+              }
+            })
+            .catch(function () {
+              idleToggle.checked = false;
+              idleNote.innerText = "許可を求められませんでした";
+            });
+        });
+      }
+
+      // メンバー一覧（ダイアログ用）。開くたびにサーバーから読み直し、在室の印は presence が届くたびに付け直す
+      var lastMembers = [];
+
+      // メンバー一覧をサーバーから読んで表示する
+      function loadMembers() {
+        fetch(membersURL)
+          .then(function (res) {
+            return res.json();
+          })
+          .then(function (members) {
+            lastMembers = members;
+            renderMembers();
+          });
+      }
+
+      // メンバー一覧を描く。ダイアログ（外すボタンつき）と、PC のサイドバー（見るだけ）の両方に同じ形で出す
+      function renderMembers() {
+        memberList.innerHTML = "";
+        sideMemberList.innerHTML = "";
+        lastMembers.forEach(function (m) {
+          memberList.appendChild(createMemberItem(m, true));
+          sideMemberList.appendChild(createMemberItem(m, false));
+        });
+        // 「メンバー 3/4人在室」のように、在室の人数と全体の人数を出す
+        var presentCount = lastMembers.filter(function (m) {
+          return isPresent(m.id);
+        }).length;
+        sideMemberCount.innerText = lastMembers.length ? presentCount + "/" + lastMembers.length + "人在室" : "";
+      }
+
+      // メンバー1人分の行を作る。withActions が true のときだけ「外す」ボタンを付ける（ダイアログ用）
+      function createMemberItem(m, withActions) {
+        var li = document.createElement("li");
+        // 在室中なら緑、いなければ灰色の丸を名前の前に付ける
+        var dot = document.createElement("span");
+        var present = presentUsers.find(function (u) {
+          return u.id === m.id;
+        });
+        dot.className = "presence-dot" + (present ? (present.idle ? " idle" : " online") : "");
+        dot.title = present ? (present.idle ? "在室中（離席中）" : "在室中") : "不在";
+        li.appendChild(dot);
+        // 名前の下に状況を出す。在室中の人は presence のほうが新しいので、そちらを使う
+        var info = presentUsers.find(function (u) {
+          return u.id === m.id;
+        }) || m;
+        var nameBox = document.createElement("span");
+        nameBox.className = "member-name";
+        nameBox.appendChild(createNameEl(m.id, m.username));
+        var summary = statusSummary(info);
+        if (summary) {
+          var st = document.createElement("span");
+          st.className = "member-status";
+          st.appendChild(createStatusDot(info.status));
+          st.appendChild(document.createTextNode(summary));
+          nameBox.appendChild(st);
+        }
+        li.appendChild(nameBox);
+        if (m.isOwner) {
+          var badge = document.createElement("span");
+          badge.className = "owner-badge";
+          badge.innerText = "作成者";
+          li.appendChild(badge);
+        } else if (IS_OWNER && withActions) {
+          // 作成者の画面では、作成者以外のメンバーに「外す」ボタンを付ける
+          var removeBtn = document.createElement("button");
+          removeBtn.type = "button";
+          removeBtn.className = "member-remove";
+          removeBtn.innerText = "外す";
+          removeBtn.onclick = function () {
+            removeMember(m.id, m.username);
+          };
+          li.appendChild(removeBtn);
+        }
+        return li;
+      }
+
+      // メンバーを外す（作成者だけ）
+      function removeMember(userID, username) {
+        if (!confirm(username + " さんをこの部屋から外しますか？")) return;
+        membersError.innerText = "";
+        fetch(membersURL + "/" + userID, { method: "DELETE" }).then(function (res) {
+          if (res.ok) {
+            loadMembers();
+          } else {
+            res.json().then(function (data) {
+              membersError.innerText = data.error || "外せませんでした";
+            });
+          }
+        });
+      }
+
+      // 自分から抜けた途中で、サーバーから「抜けました」（removed）が届いても、
+      // お知らせを二重に出さないための目印
+      var leaving = false;
+      var leaveBtn = document.getElementById("leave-btn");
+      if (leaveBtn) {
+        leaveBtn.addEventListener("click", function () {
+          if (!confirm("この部屋を抜けますか？もう一度入るには、作成者に招待してもらう必要があります。")) return;
+          leaving = true;
+          fetch(window.location.pathname + "/leave", { method: "POST" }).then(function (res) {
+            if (res.ok) {
+              location.href = "/";
+            } else {
+              leaving = false;
+              res.json().then(function (data) {
+                membersError.innerText = data.error || "抜けられませんでした";
+              });
+            }
+          });
+        });
+      }
+
+      document.getElementById("members-btn").addEventListener("click", function () {
+        loadMembers(); // 開くたびに読み直す（他の人が招待した分も出るように）
+        membersDialog.showModal();
+      });
+      document.getElementById("members-close").addEventListener("click", function () {
+        membersDialog.close();
+      });
+
+      // 招待の入力欄は作成者にしかないので、あるときだけ動きを付ける
+      var inviteForm = document.getElementById("invite-form");
+      if (inviteForm) {
+        var inviteInput = document.getElementById("invite-username");
+        var inviteResult = document.getElementById("invite-result");
+
+        inviteForm.addEventListener("submit", function (e) {
+          e.preventDefault(); // ページを読み込み直さないようにする
+          var body = new URLSearchParams({ username: inviteInput.value });
+
+          fetch(membersURL, { method: "POST", body: body })
+            .then(function (res) {
+              // 成功でも失敗でも、中身は JSON。res.ok（200番台か）と一緒に次へ渡す
+              return res.json().then(function (data) {
+                return { ok: res.ok, data: data };
+              });
+            })
+            .then(function (r) {
+              if (r.ok) {
+                inviteResult.className = "ok";
+                inviteResult.innerText = r.data.username + " さんを招待しました";
+                inviteInput.value = "";
+                loadMembers();
+              } else {
+                inviteResult.className = "error";
+                inviteResult.innerText = r.data.error || "招待できませんでした";
+              }
+            })
+            .catch(function () {
+              inviteResult.className = "error";
+              inviteResult.innerText = "通信に失敗しました";
+            });
+        });
+      }
 
       // 送信ボタン（フォームの submit）
       document.getElementById("composer").addEventListener("submit", function (e) {
         e.preventDefault(); // ページを読み込み直さないようにする
         sendMessage();
       });
+
+      // ---- PC のサイドバー ----
+      var sideMemberList = document.getElementById("side-member-list");
+      var sideMemberCount = document.getElementById("side-member-count");
+      var myStatusEl = document.getElementById("my-status");
+
+      // 「自分の状況」の欄を描く（在室一覧が届くたびに呼ぶ）
+      function renderMyStatus() {
+        var me = presentUsers.find(function (u) {
+          return u.id === currentUserID;
+        });
+        myStatusEl.innerHTML = "";
+        if (!me) return; // つながっていない間は空にする
+        myStatusEl.appendChild(createStatusDot(me.status));
+        var text = document.createElement("span");
+        text.innerText = statusSummary(me) || "未設定";
+        myStatusEl.appendChild(text);
+      }
+
+      document.getElementById("my-status-btn").addEventListener("click", openStatusDialog);
+      document.getElementById("side-members-btn").addEventListener("click", function () {
+        document.getElementById("members-btn").click(); // ヘッダーの「メンバー」と同じダイアログを開く
+      });
+
+      // タブの切り替え。選んだタブはこのブラウザに覚えておき、次に開いたときも同じタブにする
+      var TAB_KEY = "devchat-sidebar-tab";
+      function selectTab(name) {
+        ["team", "github"].forEach(function (t) {
+          document.getElementById("tab-" + t).setAttribute("aria-selected", t === name ? "true" : "false");
+          document.getElementById("panel-" + t).hidden = t !== name;
+        });
+        localStorage.setItem(TAB_KEY, name);
+      }
+      document.getElementById("tab-team").addEventListener("click", function () {
+        selectTab("team");
+      });
+      document.getElementById("tab-github").addEventListener("click", function () {
+        selectTab("github");
+      });
+      if (localStorage.getItem(TAB_KEY) === "github") selectTab("github");
+
+      // ---- 詰まり（ブロッカー）ボード ----
+      // 同じボードを PC のサイドバーと、狭い画面のダイアログの2か所に出す。
+      // 入力欄は一度だけ作り（描き直すと書きかけの文字が消えるため）、一覧だけを描き直す
+      var BLOCKER_TITLE_MAX = 100; // blockers.go の maxBlockerTitleLen と同じ値にする
+      var RESOLVED_SHOWN = 10; // 解決済みを見せる件数（blockers.go の resolvedBlockersShown と同じ）
+      var blockersURL = window.location.pathname + "/blockers";
+      var blockers = {}; // 詰まりの ID → 詰まり（サーバーから届いたもの）
+      var boards = []; // 2か所のボードの部品
+
+      function setupBoard(container) {
+        var board = {};
+
+        var form = document.createElement("form");
+        form.className = "blocker-form";
+        var input = document.createElement("input");
+        input.type = "text";
+        input.maxLength = BLOCKER_TITLE_MAX;
+        input.placeholder = "何に詰まっている？"; // 例まで書くと、サイドバーの狭い入力欄では切れてしまう
+        input.setAttribute("aria-label", "詰まっている内容");
+        var submit = document.createElement("button");
+        submit.type = "submit";
+        submit.innerText = "登録";
+        form.appendChild(input);
+        form.appendChild(submit);
+        form.addEventListener("submit", function (e) {
+          e.preventDefault();
+          if (!input.value.trim()) return;
+          blockerRequest(board, "POST", blockersURL, new URLSearchParams({ title: input.value }), function () {
+            input.value = ""; // 登録できたら入力欄を空にする（一覧は WebSocket で届く）
+          });
+        });
+        container.appendChild(form);
+
+        board.error = document.createElement("p");
+        board.error.className = "blocker-error";
+        board.error.setAttribute("role", "status");
+        container.appendChild(board.error);
+
+        board.openList = document.createElement("ul");
+        board.openList.className = "blocker-list";
+        container.appendChild(board.openList);
+
+        board.empty = document.createElement("p");
+        board.empty.className = "blocker-empty";
+        board.empty.innerText = "未解決の詰まりはありません";
+        container.appendChild(board.empty);
+
+        // 解決済みは <details> で折りたたんでおく（押すと開く、ブラウザに最初からある部品）
+        board.resolvedBox = document.createElement("details");
+        board.resolvedBox.className = "blocker-resolved";
+        board.resolvedSummary = document.createElement("summary");
+        board.resolvedBox.appendChild(board.resolvedSummary);
+        board.resolvedList = document.createElement("ul");
+        board.resolvedList.className = "blocker-list";
+        board.resolvedBox.appendChild(board.resolvedList);
+        container.appendChild(board.resolvedBox);
+
+        boards.push(board);
+      }
+
+      // 登録や解決をサーバーに頼む。失敗したら、そのボードに理由を出す
+      function blockerRequest(board, method, url, body, onSuccess) {
+        board.error.innerText = "";
+        fetch(url, { method: method, body: body })
+          .then(function (res) {
+            if (res.ok) {
+              if (onSuccess) onSuccess();
+              return;
+            }
+            return res
+              .json()
+              .then(function (data) {
+                board.error.innerText = data.error || "うまくいきませんでした";
+              })
+              .catch(function () {
+                board.error.innerText = "うまくいきませんでした（部屋から外されたかもしれません）";
+              });
+          })
+          .catch(function () {
+            board.error.innerText = "通信に失敗しました";
+          });
+      }
+
+      function createActionButton(label, className, onClick) {
+        var btn = document.createElement("button");
+        btn.type = "button";
+        btn.className = className;
+        btn.innerText = label;
+        btn.onclick = onClick;
+        return btn;
+      }
+
+      // 詰まり1件の行を作る
+      function createBlockerItem(b, board) {
+        var isMineBlocker = b.userID === currentUserID;
+        var li = document.createElement("li");
+        li.className = "blocker-item" + (b.resolvedAt ? " resolved" : "");
+
+        var title = document.createElement("div");
+        title.className = "blocker-title";
+        title.innerText = b.title;
+        li.appendChild(title);
+
+        // 「chiwa · 25分前から」や「chiwa · 解決済み」
+        var meta = document.createElement("div");
+        meta.className = "blocker-meta";
+        meta.appendChild(createNameEl(b.userID, isMineBlocker ? b.username + "（自分）" : b.username));
+        var elapsed = formatElapsed(b.createdAt);
+        meta.appendChild(document.createTextNode(b.resolvedAt ? " · 解決済み" : " · " + (elapsed === "たった今" ? elapsed : elapsed + "前から")));
+        li.appendChild(meta);
+
+        if (b.helperID && !b.resolvedAt) {
+          var helper = document.createElement("div");
+          helper.className = "blocker-helper";
+          helper.appendChild(createNameEl(b.helperID, b.helperID === currentUserID ? "自分" : b.helperName));
+          helper.appendChild(document.createTextNode(b.helperID === currentUserID ? "が見ています" : " さんが見ています"));
+          li.appendChild(helper);
+        }
+
+        var actions = document.createElement("div");
+        actions.className = "blocker-actions";
+        var itemURL = blockersURL + "/" + b.id;
+        if (!b.resolvedAt) {
+          if (isMineBlocker) {
+            // 解決にできるのは登録した本人だけ（サーバーでも確かめている）
+            actions.appendChild(createActionButton("解決", "blocker-btn primary", function () {
+              blockerRequest(board, "POST", itemURL + "/resolve");
+            }));
+          } else if (!b.helperID || b.helperID === currentUserID) {
+            var claimed = b.helperID === currentUserID;
+            actions.appendChild(createActionButton(claimed ? "取り下げ" : "見ます", "blocker-btn", function () {
+              blockerRequest(board, "POST", itemURL + "/claim");
+            }));
+          }
+        } else if (isMineBlocker) {
+          actions.appendChild(createActionButton("未解決に戻す", "blocker-btn", function () {
+            blockerRequest(board, "POST", itemURL + "/reopen");
+          }));
+        }
+        // 削除できるのは登録した本人と部屋の作成者
+        if (isMineBlocker || IS_OWNER) {
+          actions.appendChild(createActionButton("削除", "blocker-btn delete", function () {
+            if (!confirm("「" + b.title + "」を削除しますか？（間違えて登録したとき用です。解決したときは「解決」を押してください）")) return;
+            blockerRequest(board, "DELETE", itemURL);
+          }));
+        }
+        if (actions.children.length) li.appendChild(actions);
+        return li;
+      }
+
+      // 2か所のボードと、件数の表示を描き直す
+      function renderBoards() {
+        var all = Object.keys(blockers).map(function (id) {
+          return blockers[id];
+        });
+        // 未解決は古い順（長く放っておかれているものほど上に出す）
+        var open = all
+          .filter(function (b) {
+            return !b.resolvedAt;
+          })
+          .sort(function (a, b) {
+            return a.id - b.id;
+          });
+        // 解決済みは新しく解決した順に、決まった件数まで
+        var resolved = all
+          .filter(function (b) {
+            return b.resolvedAt;
+          })
+          .sort(function (a, b) {
+            return new Date(b.resolvedAt) - new Date(a.resolvedAt);
+          })
+          .slice(0, RESOLVED_SHOWN);
+
+        boards.forEach(function (board) {
+          board.openList.innerHTML = "";
+          open.forEach(function (b) {
+            board.openList.appendChild(createBlockerItem(b, board));
+          });
+          board.empty.hidden = open.length > 0;
+          board.resolvedList.innerHTML = "";
+          resolved.forEach(function (b) {
+            board.resolvedList.appendChild(createBlockerItem(b, board));
+          });
+          board.resolvedBox.hidden = resolved.length === 0;
+          board.resolvedSummary.innerText = "解決済み（" + resolved.length + "件）";
+        });
+
+        // 未解決の件数（ヘッダーのボタンと、ボードの見出し）。1件以上あれば赤で目立たせる
+        var countEl = document.getElementById("blockers-count");
+        countEl.innerText = open.length;
+        countEl.classList.toggle("has-open", open.length > 0);
+        document.querySelectorAll(".blockers-open-label").forEach(function (el) {
+          el.innerText = "未解決 " + open.length + "件";
+        });
+      }
+
+      document.querySelectorAll(".blocker-board").forEach(setupBoard);
+      renderBoards();
+
+      var blockersDialog = document.getElementById("blockers-dialog");
+      document.getElementById("blockers-btn").addEventListener("click", function () {
+        blockersDialog.showModal();
+      });
+      document.getElementById("blockers-close").addEventListener("click", function () {
+        blockersDialog.close();
+      });
+
+      // 使う関数や変数をすべて用意し終えてから、メンバー一覧を読み、最初の接続を始める
+      loadMembers();
+      connect();
     </script>
   </body>
 </html>

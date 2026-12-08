@@ -23,6 +23,25 @@ body {
   overflow: hidden;
 }
 
+/* ヘッダーの下の部分。狭い画面ではチャットの列だけ、PC ではチャットの列とサイドバーを横に並べる */
+.app-body {
+  flex: 1;
+  min-height: 0; /* これがないと、メッセージが増えたときに中でスクロールせず、画面からはみ出す */
+  display: flex;
+}
+
+.chat-main {
+  flex: 1;
+  min-width: 0; /* 長い文字があっても、サイドバーを押し出さないようにする */
+  display: flex;
+  flex-direction: column;
+}
+
+/* サイドバーは、狭い画面では出さない（下の @media で PC のときだけ出す） */
+.sidebar {
+  display: none;
+}
+
 header {
   display: flex;
   align-items: center;
@@ -143,6 +162,13 @@ header a:hover {
   margin: 0 4px 3px;
 }
 
+/* 名前は時刻（薄いグレー）より少し大きくし、人ごとの色で見分ける（色は chat.html の nameColor で付ける）。
+   太字は、メイリオの小さい文字だとつぶれて読みにくかったので使わない */
+.meta .user-name {
+  font-size: 12px;
+  color: var(--text); /* 色が付いていないとき（「自分」）は濃い文字 */
+}
+
 .bubble-row {
   display: flex;
   align-items: center;
@@ -261,4 +287,760 @@ form#composer {
 #messages::-webkit-scrollbar-thumb {
   background: var(--border);
   border-radius: 3px;
+}
+
+/* ヘッダーの「メンバー」ボタン（見た目はログアウトと同じく文字だけ） */
+.header-btn {
+  padding: 0;
+  border: none;
+  background: none;
+  color: var(--muted);
+  font: inherit;
+  cursor: pointer;
+}
+
+.header-btn:hover {
+  color: var(--text);
+  text-decoration: underline;
+}
+
+/* メンバー一覧と招待のダイアログ */
+#members-dialog,
+#blockers-dialog {
+  width: min(360px, calc(100% - 32px));
+  padding: 18px 20px;
+  border: none;
+  border-radius: 12px;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.15);
+  color: var(--text);
+}
+
+/* ダイアログの後ろを暗くする（::backdrop はダイアログの後ろ全体を覆う部分） */
+#members-dialog::backdrop,
+#blockers-dialog::backdrop {
+  background: rgba(0, 0, 0, 0.3);
+}
+
+.dialog-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 10px;
+}
+
+.dialog-head h2 {
+  margin: 0;
+  font-size: 16px;
+}
+
+.dialog-close {
+  border: none;
+  background: none;
+  color: var(--muted);
+  font-size: 20px;
+  line-height: 1;
+  cursor: pointer;
+}
+
+#member-list {
+  list-style: none;
+  margin: 0 0 14px;
+  padding: 0;
+  max-height: 240px; /* 人数が多いときは、この中でスクロールする */
+  overflow-y: auto;
+}
+
+#member-list li {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 2px;
+  border-bottom: 1px solid var(--border);
+  font-size: 14px;
+}
+
+.owner-badge {
+  padding: 1px 8px;
+  border-radius: 10px;
+  background: var(--bubble-other);
+  color: var(--muted);
+  font-size: 11px;
+}
+
+.invite-form label {
+  display: block;
+  margin-bottom: 6px;
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.invite-row {
+  display: flex;
+  gap: 8px;
+}
+
+.invite-row input {
+  flex: 1;
+  min-width: 0; /* これがないと、狭い画面で入力欄が縮まず、はみ出す */
+  padding: 8px 12px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--bg);
+  color: var(--text);
+  font: inherit;
+  font-size: 14px;
+  outline: none;
+}
+
+.invite-row input:focus {
+  border-color: var(--accent);
+}
+
+.invite-row button {
+  padding: 8px 14px;
+  border: none;
+  border-radius: 8px;
+  background: var(--accent);
+  color: #fff;
+  font: inherit;
+  font-size: 14px;
+  cursor: pointer;
+}
+
+.invite-row button:hover {
+  background: var(--accent-dark);
+}
+
+#invite-result {
+  min-height: 18px;
+  margin: 8px 0 0;
+  font-size: 12px;
+}
+
+#invite-result.ok {
+  color: #1e9e5a;
+}
+
+#invite-result.error {
+  color: var(--danger);
+}
+
+/* 名前と、その下の状況を縦に並べる */
+.member-name {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.member-name > span:first-child {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* メンバーのダイアログで、名前の下に出す状況（「● 詰まり中 25分 · …」） */
+/* ダイアログは帯より広いので、長い一行も折り返して全部見せる */
+.member-status {
+  display: flex;
+  align-items: flex-start;
+  gap: 5px;
+  color: var(--muted);
+  font-size: 12px;
+  word-break: break-word;
+}
+
+.member-status .status-dot {
+  margin-top: 4px; /* 丸を1行目の文字の高さにそろえる */
+}
+
+/* 「外す」ボタン（作成者の画面だけに出る） */
+.member-remove {
+  padding: 2px 10px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: none;
+  color: var(--danger);
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.member-remove:hover {
+  background: var(--danger-bg);
+}
+
+/* 「この部屋を抜ける」ボタン（作成者以外に出る） */
+.leave-room-btn {
+  width: 100%;
+  padding: 8px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: none;
+  color: var(--danger);
+  font: inherit;
+  font-size: 14px;
+  cursor: pointer;
+}
+
+.leave-room-btn:hover {
+  background: var(--danger-bg);
+}
+
+.members-error {
+  min-height: 0;
+  margin: 8px 0 0;
+  color: var(--danger);
+  font-size: 12px;
+}
+
+/* 接続が切れて再接続を待っている間（chat.html の setConnected が offline を付ける） */
+#online-count.offline::before {
+  background: #f0a020; /* 緑の丸をオレンジにする */
+}
+
+/* 切れている間は送信ボタンを押せないので、薄くして押せないことがわかるようにする */
+#send-btn:disabled {
+  background: var(--muted);
+  cursor: not-allowed;
+}
+
+/* 在室一覧（ヘッダーのすぐ下の帯）。人数が多いときは横にスクロールする */
+#presence-bar {
+  display: flex;
+  gap: 6px;
+  padding: 6px 16px;
+  border-bottom: 1px solid var(--border);
+  overflow-x: auto;
+  white-space: nowrap;
+  font-size: 12px;
+  scrollbar-width: thin; /* 横のスクロールバーを細くする（太いと帯の中身より目立つ） */
+}
+
+#presence-bar::-webkit-scrollbar {
+  height: 4px;
+}
+
+#presence-bar::-webkit-scrollbar-thumb {
+  background: var(--border);
+  border-radius: 2px;
+}
+
+/* 誰もいない（接続が切れている）ときは帯ごと隠す */
+#presence-bar:empty {
+  display: none;
+}
+
+.presence-chip {
+  display: inline-flex;
+  flex-shrink: 0; /* 人数が多いときは縮めずに、帯を横にスクロールさせる */
+  align-items: center;
+  gap: 5px;
+  padding: 2px 10px;
+  border: 1px solid transparent;
+  border-radius: 12px;
+  background: var(--bubble-other);
+  color: var(--text);
+  font: inherit;
+}
+
+/* 自分の分は押せる（状況を変えるダイアログが開く）ことがわかるように、枠と指のカーソルを付ける */
+.presence-chip.mine {
+  border-color: var(--border);
+  cursor: pointer;
+}
+
+.presence-chip.mine:hover {
+  border-color: var(--accent);
+}
+
+/* 離席中（PC をしばらく操作していない）の人は薄くする。選んだ状況はそのまま見える */
+.presence-chip.idle {
+  opacity: 0.55;
+}
+
+/* 名前の後ろの状況（「詰まり中 25分 · …」）。長いときは「…」で切る（全部はマウスを乗せると見える） */
+.presence-status {
+  max-width: 180px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  color: var(--muted);
+}
+
+/* 状況の色の丸。未設定は灰色で、data-status の値で色を変える */
+.status-dot {
+  flex-shrink: 0;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: #b8c0cc;
+}
+
+.status-dot[data-status="working"] {
+  background: #2ecc71; /* 作業中：緑 */
+}
+
+.status-dot[data-status="stuck"] {
+  background: #e74c3c; /* 詰まり中：赤（助けが必要なことが目に入るように） */
+}
+
+.status-dot[data-status="break"] {
+  background: #f0a020; /* 休憩：オレンジ */
+}
+
+.status-dot[data-status="sleep"] {
+  background: #8e7cc3; /* 仮眠中：紫 */
+}
+
+/* 自分の状況を変えるダイアログ（大きさや角の丸みはメンバーのダイアログと同じ） */
+#status-dialog {
+  width: min(360px, calc(100% - 32px));
+  padding: 18px 20px;
+  border: none;
+  border-radius: 12px;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.15);
+  color: var(--text);
+}
+
+#status-dialog::backdrop {
+  background: rgba(0, 0, 0, 0.3);
+}
+
+.status-options {
+  display: flex;
+  flex-wrap: wrap; /* 入りきらなければ次の行に回す */
+  gap: 6px;
+  margin-bottom: 14px;
+}
+
+.status-options button {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 12px;
+  border: 1px solid var(--border);
+  border-radius: 16px;
+  background: none;
+  color: var(--text);
+  font: inherit;
+  font-size: 13px;
+  cursor: pointer;
+}
+
+/* 選んでいる状況 */
+.status-options button.selected {
+  border-color: var(--accent);
+  background: var(--bubble-other);
+  font-weight: 600;
+}
+
+.status-text-label {
+  display: block;
+  margin-bottom: 6px;
+  font-size: 12px;
+  color: var(--muted);
+}
+
+#status-text {
+  box-sizing: border-box;
+  width: 100%;
+  padding: 8px 12px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--bg);
+  color: var(--text);
+  font: inherit;
+  font-size: 14px;
+  outline: none;
+}
+
+#status-text:focus {
+  border-color: var(--accent);
+}
+
+.status-save {
+  width: 100%;
+  margin-top: 12px;
+  padding: 8px;
+  border: none;
+  border-radius: 8px;
+  background: var(--accent);
+  color: #fff;
+  font: inherit;
+  font-size: 14px;
+  cursor: pointer;
+}
+
+.status-save:hover {
+  background: var(--accent-dark);
+}
+
+/* メンバーのダイアログの、名前の前の丸。在室中は緑、いなければ灰色 */
+.presence-dot {
+  flex-shrink: 0;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--border);
+}
+
+.presence-dot.online {
+  background: #2ecc71;
+}
+
+/* 在室しているが離席中：緑を薄くする */
+.presence-dot.idle {
+  background: #2ecc71;
+  opacity: 0.4;
+}
+
+/* 自動の「離席中」の設定（状況のダイアログの下） */
+.idle-setting {
+  margin-top: 14px;
+  padding-top: 12px;
+  border-top: 1px solid var(--border);
+  font-size: 12px;
+}
+
+.idle-setting label {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  cursor: pointer;
+}
+
+.idle-note {
+  min-height: 0;
+  margin: 6px 0 0;
+  color: var(--muted);
+  font-size: 12px;
+}
+
+/* ---- PC のサイドバーの中身 ---- */
+.sidebar-deadline,
+.sidebar-section {
+  padding: 14px 16px;
+  border-bottom: 1px solid var(--border);
+}
+
+.sidebar-heading {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  margin: 0 0 8px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--muted);
+}
+
+.sidebar-count {
+  font-weight: normal;
+}
+
+/* まだ作っていない機能の場所 */
+.sidebar-placeholder {
+  margin: 0;
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.6;
+}
+
+.sidebar-tabs {
+  display: flex;
+  border-bottom: 1px solid var(--border);
+}
+
+.sidebar-tabs button {
+  flex: 1;
+  padding: 10px 0;
+  border: none;
+  border-bottom: 2px solid transparent; /* 選んでいるタブだけ下線の色を付ける */
+  background: none;
+  color: var(--muted);
+  font: inherit;
+  font-size: 13px;
+  cursor: pointer;
+}
+
+.sidebar-tabs button[aria-selected="true"] {
+  border-bottom-color: var(--accent);
+  color: var(--text);
+  font-weight: 600;
+}
+
+.my-status {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  margin-bottom: 10px;
+  font-size: 13px;
+  word-break: break-word;
+}
+
+.my-status .status-dot {
+  margin-top: 5px;
+}
+
+.sidebar-btn {
+  width: 100%;
+  padding: 7px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--card-bg);
+  color: var(--text);
+  font: inherit;
+  font-size: 13px;
+  cursor: pointer;
+}
+
+.sidebar-btn:hover {
+  border-color: var(--accent);
+}
+
+.side-member-list {
+  list-style: none;
+  margin: 0 0 10px;
+  padding: 0;
+}
+
+.side-member-list li {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 0;
+  font-size: 13px;
+}
+
+/* 状況が複数行になっても、在室の丸と「作成者」は名前の行にそろえる（真ん中に寄らないように） */
+#member-list li,
+.side-member-list li {
+  align-items: flex-start;
+}
+
+#member-list .presence-dot,
+.side-member-list .presence-dot {
+  margin-top: 6px;
+}
+
+/* ---- 詰まりボード ---- */
+/* ダイアログ（狭い画面用）は一覧が長くなることがあるので、中でスクロールさせる */
+#blockers-dialog {
+  max-height: 80vh;
+  overflow-y: auto;
+}
+
+/* ヘッダーの「詰まり」ボタンの件数。未解決があるときは赤い丸にする */
+.blockers-count {
+  display: inline-block;
+  min-width: 18px;
+  padding: 0 5px;
+  border-radius: 9px;
+  background: var(--bubble-other);
+  color: var(--muted);
+  font-size: 11px;
+  text-align: center;
+}
+
+.blockers-count.has-open {
+  background: var(--danger);
+  color: #fff;
+}
+
+.blocker-form {
+  display: flex;
+  gap: 6px;
+}
+
+.blocker-form input {
+  flex: 1;
+  min-width: 0;
+  padding: 7px 10px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--card-bg);
+  color: var(--text);
+  font: inherit;
+  font-size: 13px;
+  outline: none;
+}
+
+.blocker-form input:focus {
+  border-color: var(--accent);
+}
+
+.blocker-form button {
+  flex-shrink: 0;
+  padding: 7px 12px;
+  border: none;
+  border-radius: 8px;
+  background: var(--accent);
+  color: #fff;
+  font: inherit;
+  font-size: 13px;
+  cursor: pointer;
+}
+
+.blocker-form button:hover {
+  background: var(--accent-dark);
+}
+
+.blocker-error {
+  min-height: 0;
+  margin: 6px 0 0;
+  color: var(--danger);
+  font-size: 12px;
+}
+
+.blocker-error:empty {
+  margin: 0;
+}
+
+.blocker-list {
+  list-style: none;
+  margin: 10px 0 0;
+  padding: 0;
+}
+
+.blocker-empty {
+  margin: 10px 0 0;
+  color: var(--muted);
+  font-size: 12px;
+}
+
+/* 未解決の1件。左の赤い線で「助けが要る」ことがわかるようにする */
+.blocker-item {
+  margin-bottom: 8px;
+  padding: 8px 10px;
+  border: 1px solid var(--border);
+  border-left: 3px solid var(--danger);
+  border-radius: 8px;
+  background: var(--card-bg);
+  font-size: 13px;
+}
+
+/* 解決済みは緑の線で、全体を薄くする */
+.blocker-item.resolved {
+  border-left-color: #2ecc71;
+  opacity: 0.7;
+}
+
+.blocker-title {
+  word-break: break-word;
+}
+
+.blocker-meta,
+.blocker-helper {
+  margin-top: 3px;
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.blocker-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 6px;
+}
+
+.blocker-btn {
+  padding: 3px 10px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: none;
+  color: var(--text);
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.blocker-btn:hover {
+  border-color: var(--accent);
+}
+
+.blocker-btn.primary {
+  border-color: var(--accent);
+  background: var(--accent);
+  color: #fff;
+}
+
+.blocker-btn.primary:hover {
+  background: var(--accent-dark);
+}
+
+/* 削除は押し間違えにくいよう、右端に小さく置く */
+.blocker-btn.delete {
+  margin-left: auto;
+  border-color: transparent;
+  color: var(--danger);
+}
+
+.blocker-btn.delete:hover {
+  background: var(--danger-bg);
+}
+
+.blocker-resolved {
+  margin-top: 6px;
+  font-size: 12px;
+}
+
+.blocker-resolved summary {
+  color: var(--muted);
+  cursor: pointer;
+}
+
+/* チャットの中のお知らせ（詰まりの登録や解決）。吹き出しではなく、真ん中に小さく出す */
+.message.system {
+  align-self: center;
+  align-items: center;
+  max-width: 90%;
+  padding: 4px 12px;
+  border-radius: 12px;
+  background: var(--bg);
+  color: var(--muted);
+  font-size: 12px;
+  text-align: center;
+  word-break: break-word;
+}
+
+.system-time {
+  margin-top: 2px;
+  font-size: 10px;
+}
+
+/* ---- PC（幅 900px 以上）：チャット画面だけ、画面いっぱいに広げて右にサイドバーを出す ----
+   .app はプロジェクト一覧（home.html）でも使っているので、.chat-app を付けたチャット画面だけに効かせる */
+@media (min-width: 900px) {
+  .chat-app {
+    width: 100%;
+    max-height: none; /* 高さ 720px の上限をやめて、画面の高さいっぱいにする */
+    border-radius: 0;
+    box-shadow: none;
+  }
+
+  .sidebar {
+    display: flex;
+    flex-direction: column;
+    flex-shrink: 0;
+    width: 300px;
+    border-left: 1px solid var(--border);
+    background: var(--bg);
+    overflow-y: auto; /* 中身が多いときは、サイドバーの中でスクロールする */
+  }
+
+  /* 在室の帯とヘッダーの「メンバー」「詰まり」は、サイドバーと同じ内容なので PC では隠す */
+  #presence-bar,
+  #members-btn,
+  #blockers-btn {
+    display: none;
+  }
+
+  #messages {
+    padding: 20px 24px;
+  }
+
+  /* 横に広い画面で吹き出しが長く伸びると読みにくいので、640px で止める */
+  .message {
+    max-width: min(78%, 640px);
+  }
 }

@@ -7,11 +7,14 @@ import (
 	"net/http"
 	"os"
 	"strconv"
+	"strings"
+	"time"
 
 	"github.com/gin-contrib/sessions"
 	"github.com/gin-contrib/sessions/cookie"
 	"github.com/gin-gonic/gin"
 	"github.com/gorilla/websocket"
+	"gorm.io/gorm"
 )
 
 // BroadcastMsg はHubのbroadcastチャンネルで運ぶデータ
@@ -20,25 +23,42 @@ type BroadcastMsg struct {
 	Content  string
 	UserID   uint
 	Username string
+	Kind     string // 空なら普通のメッセージ、"system" なら詰まりの登録などのお知らせ（ChatMessage.Kind）
 }
 
 // WSMessage はWebSocketでやり取りするJSONメッセージの共通フォーマット
-// typeフィールドで「chat / userCount / delete / me」を区別する
+// typeフィールドで「chat / presence / delete / me」などを区別する（一覧は README の「WebSocket のメッセージ」）
 type WSMessage struct {
 	Type      string `json:"type"`
 	ID        uint   `json:"id,omitempty"`        // メッセージID（削除時に使う）
 	Content   string `json:"content,omitempty"`   // チャット本文
 	UserID    uint   `json:"userID,omitempty"`    // 送信者のユーザーID
 	Username  string `json:"username,omitempty"`  // 送信者のユーザー名（表示用）
-	Count     int    `json:"count,omitempty"`     // オンライン人数
+	Count     int    `json:"count,omitempty"`     // 在室人数（ユーザーの人数。タブの数ではない）
 	CreatedAt string `json:"createdAt,omitempty"` // 投稿時刻（RFC 3339 の UTC。表示の形にするのはブラウザ側）
 
 	// 履歴（type が "history" か "olderHistory"）で使う
 	Messages []WSMessage `json:"messages,omitempty"` // 古い順に並んだメッセージ
 	HasMore  bool        `json:"hasMore,omitempty"`  // これより古いメッセージがまだあるか
+	// 再接続したときに、切れていた間のメッセージが多すぎて取り直せなかった。
+	// ブラウザは今の表示を消して、この履歴で作り直す
+	Reset bool `json:"reset,omitempty"`
+
+	// 在室一覧（type が "presence"）で使う。今この部屋にいるユーザー（タブが複数でも1人）
+	Users []PresenceUser `json:"users,omitempty"`
 
 	// ブラウザからの「古い履歴をください」（type が "loadOlder"）で使う。この ID より古いものを返す
 	Before uint `json:"before,omitempty"`
+
+	// ブラウザからの「状況を変えたい」（type が "setStatus"）で使う。いまやっていることの一行は Content に入れる
+	Status string `json:"status,omitempty"`
+
+	// メッセージの種類（type が "chat" のとき）。"system" なら詰まりの登録などのお知らせ
+	Kind string `json:"kind,omitempty"`
+
+	// 詰まりボードで使う。"blockers" は一覧をまとめて（入室したとき）、"blocker" は1件が増えたか変わったとき
+	Blockers []BlockerView `json:"blockers,omitempty"`
+	Blocker  *BlockerView  `json:"blocker,omitempty"`
 }
 
 // RoomView はホーム画面（/rooms）がJSONで返す部屋1件分の情報
@@ -47,6 +67,55 @@ type RoomView struct {
 	Name        string `json:"name"`
 	OnlineCount int    `json:"onlineCount"`
 	IsOwner     bool   `json:"isOwner"` // 自分が作成した部屋か（削除ボタンの表示判定に使う）
+}
+
+// MemberView はメンバー一覧（GET /rooms/:id/members）が返す1人分の情報
+type MemberView struct {
+	ID       uint   `json:"id"` // ユーザー ID（メンバーを外すときに、どの人かを指定するのに使う）
+	Username string `json:"username"`
+	IsOwner  bool   `json:"isOwner"` // 部屋の作成者か
+
+	// 状況ステータス（在室していない人の分も見られるように、メンバー一覧にも入れる）
+	Status     string `json:"status,omitempty"`
+	StatusText string `json:"statusText,omitempty"`
+	StatusAt   string `json:"statusAt,omitempty"`
+}
+
+// currentUserID は、ログイン中のユーザーの ID をセッションから取り出す
+// （authRequired を通ったあとのハンドラでだけ使う。ログインしていることは確認済み）
+func currentUserID(c *gin.Context) uint {
+	return sessions.Default(c).Get("userID").(uint)
+}
+
+// kickFromRoom は、そのユーザーがこの部屋に開いている接続を切る（部屋の Hub があるときだけ。
+// Hub がない＝誰もその部屋を開いたことがないので、切る接続もない）
+func kickFromRoom(roomID, userID uint, reason string) {
+	hubsMu.Lock()
+	h, ok := hubs[roomID]
+	hubsMu.Unlock()
+	if ok {
+		h.KickUser(userID, reason)
+	}
+}
+
+// roomForMember は、URL の :id の部屋を読み、ログイン中のユーザーがメンバーかを確かめる。
+// メンバーでなければ、部屋が存在していても「見つかりません」と返す
+// （「403 権限がありません」と返すと、その ID の部屋があることが他人にわかってしまうため）。
+// ok が false のときは、エラーの返事をもう書いてあるので、呼び出し側はそのまま return する
+func roomForMember(c *gin.Context) (room Room, userID uint, ok bool) {
+	roomID, err := strconv.ParseUint(c.Param("id"), 10, 64)
+	if err != nil {
+		c.String(http.StatusBadRequest, "不正な部屋IDです")
+		return room, 0, false
+	}
+
+	userID = currentUserID(c)
+	db.First(&room, roomID)
+	if room.ID == 0 || !isMember(room.ID, userID) {
+		c.String(http.StatusNotFound, "部屋が見つかりません")
+		return room, userID, false
+	}
+	return room, userID, true
 }
 
 func main() {
@@ -100,13 +169,18 @@ func main() {
 			http.ServeFile(c.Writer, c.Request, "templates/home.html")
 		})
 
-		// 部屋一覧をJSONで返す（home.htmlのJSがfetchする）
+		// 部屋一覧をJSONで返す（home.htmlのJSがfetchする）。
+		// 自分がメンバーの部屋（自分で作った部屋と、招待された部屋）だけを返す
 		authorized.GET("/rooms", func(c *gin.Context) {
-			var rooms []Room
-			db.Order("created_at asc").Find(&rooms)
+			currentUserID := currentUserID(c)
 
-			session := sessions.Default(c)
-			currentUserID := session.Get("userID").(uint)
+			// JOIN：rooms の各行に、room_members の「同じ部屋の行」をつなげる。
+			// そのうち user_id が自分の行だけを残すと、自分がメンバーの部屋だけになる
+			var rooms []Room
+			db.Joins("JOIN room_members ON room_members.room_id = rooms.id").
+				Where("room_members.user_id = ?", currentUserID).
+				Order("rooms.created_at asc").
+				Find(&rooms)
 
 			views := make([]RoomView, 0, len(rooms))
 			for _, room := range rooms {
@@ -134,18 +208,27 @@ func main() {
 
 		// 部屋を新規作成する
 		authorized.POST("/rooms", func(c *gin.Context) {
-			name := c.PostForm("name")
+			name := strings.TrimSpace(c.PostForm("name")) // 前後の空白を取る（空白だけの名前を防ぐ）
 			if name == "" {
 				c.String(http.StatusBadRequest, "プロジェクト名を入力してください")
 				return
 			}
 
-			session := sessions.Default(c)
-			currentUserID := session.Get("userID").(uint)
+			currentUserID := currentUserID(c)
 
-			result := db.Create(&Room{Name: name, CreatedBy: currentUserID})
-			if result.Error != nil {
-				c.String(http.StatusBadRequest, "そのプロジェクト名は既に使用されています")
+			// 部屋の作成と、作成者をメンバーに入れるのを「両方成功するか、両方なかったことにするか」にする
+			// （トランザクション）。部屋だけできて作成者がメンバーにいないと、誰も入れない部屋が残るため
+			err := db.Transaction(func(tx *gorm.DB) error {
+				room := Room{Name: name, CreatedBy: currentUserID}
+				if err := tx.Create(&room).Error; err != nil {
+					return err
+				}
+				return tx.Create(&RoomMember{RoomID: room.ID, UserID: currentUserID}).Error
+			})
+			if err != nil {
+				// 部屋名の重複は許しているので、ここに来るのは DB の不調などのとき
+				log.Printf("部屋を作成できませんでした: %v", err)
+				c.String(http.StatusInternalServerError, "プロジェクトを作成できませんでした。もう一度お試しください")
 				return
 			}
 
@@ -154,21 +237,10 @@ func main() {
 
 		// 部屋を削除する（作成者本人のみ）
 		authorized.DELETE("/rooms/:id", func(c *gin.Context) {
-			roomID, err := strconv.ParseUint(c.Param("id"), 10, 64)
-			if err != nil {
-				c.String(http.StatusBadRequest, "不正な部屋IDです")
+			room, currentUserID, ok := roomForMember(c)
+			if !ok {
 				return
 			}
-
-			var room Room
-			db.First(&room, roomID)
-			if room.ID == 0 {
-				c.String(http.StatusNotFound, "部屋が見つかりません")
-				return
-			}
-
-			session := sessions.Default(c)
-			currentUserID := session.Get("userID").(uint)
 			if room.CreatedBy != currentUserID {
 				c.String(http.StatusForbidden, "この部屋を削除できるのは作成者だけです")
 				return
@@ -184,41 +256,155 @@ func main() {
 			}
 
 			db.Where("room_id = ?", room.ID).Delete(&ChatMessage{})
+			db.Where("room_id = ?", room.ID).Delete(&RoomMember{})
+			db.Where("room_id = ?", room.ID).Delete(&Blocker{})
 			db.Delete(&room)
 
 			c.Status(http.StatusNoContent)
 		})
 
-		// 部屋ごとのチャット画面
-		authorized.GET("/rooms/:id", func(c *gin.Context) {
-			roomID, err := strconv.ParseUint(c.Param("id"), 10, 64)
-			if err != nil {
-				c.String(http.StatusBadRequest, "不正な部屋IDです")
+		// 部屋のメンバー一覧（メンバーなら誰でも見られる）。作成者を先頭に、入った順に並べる
+		authorized.GET("/rooms/:id/members", func(c *gin.Context) {
+			room, _, ok := roomForMember(c)
+			if !ok {
 				return
 			}
 
-			var room Room
-			db.First(&room, roomID)
-			if room.ID == 0 {
-				c.String(http.StatusNotFound, "部屋が見つかりません")
-				return
+			var rows []struct {
+				UserID     uint
+				Username   string
+				Status     string
+				StatusText string
+				StatusAt   *time.Time
 			}
+			db.Table("room_members").
+				Select("users.id AS user_id, users.username, room_members.status, room_members.status_text, room_members.status_at").
+				Joins("JOIN users ON users.id = room_members.user_id").
+				Where("room_members.room_id = ?", room.ID).
+				Order("room_members.created_at asc").
+				Scan(&rows)
 
-			c.HTML(http.StatusOK, "chat.html", gin.H{"RoomName": room.Name})
+			members := make([]MemberView, 0, len(rows))
+			for _, r := range rows {
+				m := MemberView{ID: r.UserID, Username: r.Username, IsOwner: r.UserID == room.CreatedBy,
+					Status: r.Status, StatusText: r.StatusText}
+				if r.StatusAt != nil && r.Status != "" {
+					m.StatusAt = formatWireTime(*r.StatusAt)
+				}
+				members = append(members, m)
+			}
+			c.JSON(http.StatusOK, members)
 		})
 
-		// 部屋ごとのWebSocket接続
-		authorized.GET("/rooms/:id/ws", func(c *gin.Context) {
-			roomID, err := strconv.ParseUint(c.Param("id"), 10, 64)
-			if err != nil {
-				c.String(http.StatusBadRequest, "不正な部屋IDです")
+		// メンバーを招待する（作成者本人のみ）。ユーザー名で相手を指定する。
+		// 招待された人は、次にプロジェクト一覧を読み込んだときにこの部屋が出て、入室できるようになる。
+		// 返事は JSON（成功：{"username": ...}、失敗：{"error": "理由"}）
+		authorized.POST("/rooms/:id/members", func(c *gin.Context) {
+			room, currentUserID, ok := roomForMember(c)
+			if !ok {
+				return
+			}
+			if room.CreatedBy != currentUserID {
+				c.JSON(http.StatusForbidden, gin.H{"error": "招待できるのは部屋の作成者だけです"})
 				return
 			}
 
-			var room Room
-			db.First(&room, roomID)
-			if room.ID == 0 {
-				c.String(http.StatusNotFound, "部屋が見つかりません")
+			username := strings.TrimSpace(c.PostForm("username"))
+			if username == "" {
+				c.JSON(http.StatusBadRequest, gin.H{"error": "ユーザー名を入力してください"})
+				return
+			}
+
+			var user User
+			db.Where("username = ?", username).First(&user)
+			if user.ID == 0 {
+				c.JSON(http.StatusNotFound, gin.H{"error": "「" + username + "」というユーザーはいません"})
+				return
+			}
+			if isMember(room.ID, user.ID) {
+				c.JSON(http.StatusConflict, gin.H{"error": user.Username + " さんはもうメンバーです"})
+				return
+			}
+
+			if err := db.Create(&RoomMember{RoomID: room.ID, UserID: user.ID}).Error; err != nil {
+				// 同時に2回招待したときなど。一意の制約に当たって失敗する
+				c.JSON(http.StatusConflict, gin.H{"error": "招待できませんでした。もう一度お試しください"})
+				return
+			}
+			c.JSON(http.StatusCreated, gin.H{"username": user.Username})
+		})
+
+		// メンバーを外す（作成者本人のみ。作成者自身は外せない）。:userID は外す人のユーザー ID
+		authorized.DELETE("/rooms/:id/members/:userID", func(c *gin.Context) {
+			room, currentUserID, ok := roomForMember(c)
+			if !ok {
+				return
+			}
+			if room.CreatedBy != currentUserID {
+				c.JSON(http.StatusForbidden, gin.H{"error": "メンバーを外せるのは部屋の作成者だけです"})
+				return
+			}
+
+			targetID, err := strconv.ParseUint(c.Param("userID"), 10, 64)
+			if err != nil {
+				c.JSON(http.StatusBadRequest, gin.H{"error": "不正なユーザーIDです"})
+				return
+			}
+			if uint(targetID) == room.CreatedBy {
+				c.JSON(http.StatusBadRequest, gin.H{"error": "作成者は外せません"})
+				return
+			}
+
+			// RowsAffected：実際に消えた行の数。0 なら、もともとメンバーではなかった
+			result := db.Where("room_id = ? AND user_id = ?", room.ID, targetID).Delete(&RoomMember{})
+			if result.RowsAffected == 0 {
+				c.JSON(http.StatusNotFound, gin.H{"error": "そのユーザーはメンバーではありません"})
+				return
+			}
+
+			// DB から消したあとで、今開いている接続も切る（順番が逆だと、切った直後に入り直せてしまう）
+			kickFromRoom(room.ID, uint(targetID), "この部屋のメンバーから外されました")
+			c.Status(http.StatusNoContent)
+		})
+
+		// 自分から部屋を抜ける（作成者は抜けられない。部屋をなくすときは削除する）
+		authorized.POST("/rooms/:id/leave", func(c *gin.Context) {
+			room, currentUserID, ok := roomForMember(c)
+			if !ok {
+				return
+			}
+			if room.CreatedBy == currentUserID {
+				c.JSON(http.StatusBadRequest, gin.H{"error": "作成者は部屋を抜けられません。不要になったら部屋を削除してください"})
+				return
+			}
+
+			db.Where("room_id = ? AND user_id = ?", room.ID, currentUserID).Delete(&RoomMember{})
+			// 自分がほかのタブでもこの部屋を開いていたら、そちらも閉じる
+			kickFromRoom(room.ID, currentUserID, "この部屋を抜けました")
+			c.Status(http.StatusNoContent)
+		})
+
+		// 詰まりボード（blockers.go）
+		registerBlockerRoutes(authorized)
+
+		// 部屋ごとのチャット画面（メンバーだけ）
+		authorized.GET("/rooms/:id", func(c *gin.Context) {
+			room, currentUserID, ok := roomForMember(c)
+			if !ok {
+				return
+			}
+
+			c.HTML(http.StatusOK, "chat.html", gin.H{
+				"RoomName": room.Name,
+				"IsOwner":  room.CreatedBy == currentUserID, // 作成者にだけ招待の入力欄を出す
+			})
+		})
+
+		// 部屋ごとのWebSocket接続（メンバーだけ）。
+		// 画面（/rooms/:id）で確かめていても、WebSocket の URL は直接たたけるので、ここでも必ず確かめる
+		authorized.GET("/rooms/:id/ws", func(c *gin.Context) {
+			room, currentUserID, ok := roomForMember(c)
+			if !ok {
 				return
 			}
 
@@ -228,14 +414,13 @@ func main() {
 				return
 			}
 
-			// セッションからログイン中のユーザーIDを取得
-			// このIDを使って「自分のメッセージかどうか」を判定する
-			session := sessions.Default(c)
-			currentUserID := session.Get("userID").(uint)
-
 			// DBからユーザー名を取得（メッセージに添えて表示するため）
 			var currentUser User
 			db.First(&currentUser, currentUserID)
+
+			// ?after=123：再接続のとき、ブラウザが「ID 123 までは表示済み」と教えてくれる。
+			// あれば、Hub はそれより新しいメッセージだけを送る。なければ（初めての接続）0 にして最新の履歴を送る
+			afterID, _ := strconv.ParseUint(c.Query("after"), 10, 64)
 
 			hub := getOrCreateHub(room.ID)
 			client := &Client{
@@ -244,6 +429,7 @@ func main() {
 				send:     make(chan []byte, 256),
 				userID:   currentUserID,
 				username: currentUser.Username,
+				afterID:  uint(afterID),
 			}
 
 			// ① 自分のユーザーIDをブラウザに教える（削除ボタンの表示判定に使う）
