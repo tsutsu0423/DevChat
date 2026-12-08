@@ -6,8 +6,10 @@
     <title>{{.RoomName}} | DevChat</title>
     <!-- ?v= は版の番号。番号を変えると、ブラウザは「別のファイル」とみなして必ず読み直す
          （以前の版の CSS を覚えているブラウザでも、新しい CSS が使われるようにするため） -->
-    <link rel="stylesheet" href="/static/css/base.css?v=6" />
-    <link rel="stylesheet" href="/static/css/chat.css?v=13" />
+    <link rel="stylesheet" href="/static/css/base.css?v=7" />
+    <link rel="stylesheet" href="/static/css/chat.css?v=14" />
+    <!-- ライトとダークを決める。画面が描かれる前に色を決めたいので、body ではなく head で読む -->
+    <script src="/static/js/theme.js?v=1"></script>
   </head>
 
   <!-- data-is-owner：自分がこの部屋の作成者か（"true" か "false"）。JavaScript が読む -->
@@ -23,6 +25,8 @@
           <!-- 狭い画面用の詰まりボードのボタン（PC ではサイドバーにあるので隠す）。未解決の件数を出す -->
           <button type="button" id="blockers-btn" class="header-btn">詰まり <span id="blockers-count" class="blockers-count"></span></button>
           <button type="button" id="members-btn" class="header-btn">メンバー</button>
+          <!-- ライトとダークの切り替え（中身の記号と説明は theme.js が入れる） -->
+          <button type="button" class="theme-toggle" aria-label="表示の色を切り替える"></button>
           <form method="POST" action="/logout" class="logout-form">
             <button type="submit">ログアウト</button>
           </form>
@@ -351,9 +355,11 @@
       // ぎりぎり満たすくらいの明るさにしている（帯の灰色の背景では 4.1〜4.3 で、少し下回る）。
       // 赤は「エラー」「詰まり中」と紛らわしいので使わない。青緑や藍色は、青や緑と見分けにくかったので外した
       // （青、緑、紫、オレンジ、ピンク、茶の6色）
-      var NAME_COLORS = ["#3478c6", "#2a8452", "#9354c0", "#b05f15", "#c4427a", "#8a6a5c"];
+      // 色の値は base.css の --name-0〜5 にある。ここでは「何番の色か」だけを決めて var(--name-N) を返す。
+      // こうすると、ライトとダークを切り替えたときに、書き直さなくても CSS がその時の色に変えてくれる
+      var NAME_COLOR_COUNT = 6; // base.css の --name-0〜5 の数と同じにする
       function nameColor(userID) {
-        return NAME_COLORS[userID % NAME_COLORS.length];
+        return "var(--name-" + (userID % NAME_COLOR_COUNT) + ")";
       }
 
       // 名前の部品を作る（その人の色）
