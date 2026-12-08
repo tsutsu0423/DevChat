@@ -1,18 +1,78 @@
 /* 全画面で共通の設定（色、文字、ボックスの計算方法）
    各画面の HTML で、ほかの CSS より先に読み込む */
 
+/* ---- 色（ライト） ----
+   色はすべてここの変数で決め、各画面の CSS は var(--名前) で使う。
+   ダークモードでは、下の [data-theme="dark"] で同じ名前の変数を別の値に上書きするだけで、画面全体の色が変わる */
 :root {
+  color-scheme: light; /* スクロールバーやチェックボックスなど、ブラウザが描く部品もライトの見た目にする */
+
   --bg: #f4f6f8;
   --card-bg: #ffffff;
-  --accent: #4a7dff;
-  --accent-dark: #3a63d6;
+  --accent: #4a7dff;      /* ボタンの背景や枠の色（上に白い文字が乗る） */
+  --accent-dark: #3a63d6; /* ボタンにマウスを乗せたとき */
+  --accent-text: #4a7dff; /* 文字として使うときの色（ダークでは背景が暗いので、ボタン用より明るくする） */
   --text: #1f2937;
   --muted: #8a94a3;
   --bubble-other: #eef1f5;
   --bubble-mine: #4a7dff;
   --border: #e5e8ec;
-  --danger: #e74c3c;
+  --danger: #e74c3c;       /* エラーの文字や枠 */
+  --danger-solid: #e74c3c; /* 白い文字を乗せる赤い背景（ダークでは文字用より暗くする） */
   --danger-bg: #fdecea;
+  --success-text: #1e9e5a;
+  --dot-none: #b8c0cc;     /* 状況が未設定の人の丸 */
+
+  --shadow: 0 8px 24px rgba(0, 0, 0, 0.08);        /* カードの影 */
+  --shadow-strong: 0 8px 24px rgba(0, 0, 0, 0.15); /* ダイアログの影 */
+  --backdrop: rgba(0, 0, 0, 0.3);                  /* ダイアログの後ろを暗くする色 */
+
+  /* 人ごとの名前の色（chat.html の nameColor が --name-0〜5 のどれかを使う）。
+     白い背景で読みやすさの基準（コントラスト比 4.5）をぎりぎり満たす明るさ。
+     赤は「エラー」「詰まり中」と紛らわしいので使わない（青、緑、紫、オレンジ、ピンク、茶） */
+  --name-0: #3478c6;
+  --name-1: #2a8452;
+  --name-2: #9354c0;
+  --name-3: #b05f15;
+  --name-4: #c4427a;
+  --name-5: #8a6a5c;
+}
+
+/* ---- 色（ダーク） ----
+   <html data-theme="dark"> のときだけ効く。data-theme は static/js/theme.js が付ける
+   （本人が選んだものを優先し、まだ選んでいなければ OS の設定に合わせる）。
+   真っ黒（#000）ではなく濃いグレーにして、白い文字とのまぶしい差をやわらげている。
+   どの組み合わせもコントラスト比 4.5 以上にしてある（文字と背景は約 13、薄い文字は約 5） */
+:root[data-theme="dark"] {
+  color-scheme: dark;
+
+  --bg: #15181d;
+  --card-bg: #1e232a;
+  --accent: #3d6fe0;
+  --accent-dark: #4a7dff; /* 暗い画面では、マウスを乗せたときは明るくするほうがわかりやすい */
+  --accent-text: #7aa2ff;
+  --text: #e6e9ee;
+  --muted: #949eac;
+  --bubble-other: #2a3038;
+  --bubble-mine: #3d6fe0;
+  --border: #313842;
+  --danger: #ff7b6e;
+  --danger-solid: #c9473a;
+  --danger-bg: #3b2222;
+  --success-text: #4cc38a;
+  --dot-none: #5a6472;
+
+  --shadow: 0 8px 24px rgba(0, 0, 0, 0.4); /* 暗い背景では、影を濃くしないと見えない */
+  --shadow-strong: 0 8px 24px rgba(0, 0, 0, 0.5);
+  --backdrop: rgba(0, 0, 0, 0.55);
+
+  /* 名前の色も、暗い背景で読めるよう明るくする（同じ人は同じ系統の色のまま） */
+  --name-0: #6ea8ff;
+  --name-1: #5cc48a;
+  --name-2: #b98ce6;
+  --name-3: #e39a55;
+  --name-4: #f07fae;
+  --name-5: #bfa194;
 }
 
 * {
@@ -25,4 +85,34 @@ body {
   font-family: 'Lucida Grande', 'Hiragino Kaku Gothic ProN', 'ヒラギノ角ゴ ProN W3',
     'Meiryo', 'メイリオ', sans-serif;
   color: var(--text);
+}
+
+/* ダイアログは、指定しないとブラウザの標準の白い背景になるので、カードと同じ色にする */
+dialog {
+  background: var(--card-bg);
+  color: var(--text);
+}
+
+/* ---- ライトとダークの切り替えボタン（全画面のヘッダー右上） ----
+   押したときの動きは static/js/theme.js にある */
+.theme-toggle {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border: 1px solid var(--border);
+  border-radius: 50%;
+  background: none;
+  color: var(--muted);
+  font-size: 14px;
+  line-height: 1;
+  cursor: pointer;
+  flex-shrink: 0; /* 狭い画面でヘッダーが混んでも、丸がつぶれないようにする */
+}
+
+.theme-toggle:hover {
+  color: var(--text);
+  border-color: var(--muted);
 }
