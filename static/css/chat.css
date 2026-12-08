@@ -19,7 +19,7 @@ body {
   flex-direction: column;
   background: var(--card-bg);
   border-radius: 12px;
-  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.08);
+  box-shadow: var(--shadow);
   overflow: hidden;
 }
 
@@ -74,7 +74,7 @@ header h1.room-title {
 }
 
 .leave-link:hover {
-  color: var(--accent);
+  color: var(--accent-text);
 }
 
 .header-right {
@@ -311,14 +311,14 @@ form#composer {
   padding: 18px 20px;
   border: none;
   border-radius: 12px;
-  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.15);
+  box-shadow: var(--shadow-strong);
   color: var(--text);
 }
 
 /* ダイアログの後ろを暗くする（::backdrop はダイアログの後ろ全体を覆う部分） */
 #members-dialog::backdrop,
 #blockers-dialog::backdrop {
-  background: rgba(0, 0, 0, 0.3);
+  background: var(--backdrop);
 }
 
 .dialog-head {
@@ -418,7 +418,7 @@ form#composer {
 }
 
 #invite-result.ok {
-  color: #1e9e5a;
+  color: var(--success-text);
 }
 
 #invite-result.error {
@@ -574,7 +574,7 @@ form#composer {
   width: 8px;
   height: 8px;
   border-radius: 50%;
-  background: #b8c0cc;
+  background: var(--dot-none);
 }
 
 .status-dot[data-status="working"] {
@@ -599,12 +599,12 @@ form#composer {
   padding: 18px 20px;
   border: none;
   border-radius: 12px;
-  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.15);
+  box-shadow: var(--shadow-strong);
   color: var(--text);
 }
 
 #status-dialog::backdrop {
-  background: rgba(0, 0, 0, 0.3);
+  background: var(--backdrop);
 }
 
 .status-options {
@@ -843,7 +843,7 @@ form#composer {
 }
 
 .blockers-count.has-open {
-  background: var(--danger);
+  background: var(--danger-solid);
   color: #fff;
 }
 
