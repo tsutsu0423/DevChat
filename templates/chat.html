@@ -7,7 +7,7 @@
     <!-- ?v= は版の番号。番号を変えると、ブラウザは「別のファイル」とみなして必ず読み直す
          （以前の版の CSS を覚えているブラウザでも、新しい CSS が使われるようにするため） -->
     <link rel="stylesheet" href="/static/css/base.css?v=8" />
-    <link rel="stylesheet" href="/static/css/chat.css?v=17" />
+    <link rel="stylesheet" href="/static/css/chat.css?v=18" />
     <!-- ライトとダークを決める。画面が描かれる前に色を決めたいので、body ではなく head で読む -->
     <script src="/static/js/theme.js?v=1"></script>
   </head>
@@ -356,19 +356,69 @@
         messagesEl.scrollTop = messagesEl.scrollHeight;
       }
 
-      // サーバーから届いた時刻（例：2026-11-24T16:03:42Z。UTC）を、
-      // この PC のタイムゾーン（日本なら日本時間）の "2026/11/25 01:03:42" に直す
+      // ---- 時刻と日付の区切り線 ----
+      // サーバーから届く時刻は UTC（例：2026-11-24T16:03:42Z）。new Date() で読むと、
+      // この PC のタイムゾーン（日本なら日本時間）で扱えるようになる
+
+      function pad(n) {
+        return String(n).padStart(2, "0"); // 1桁の数字を "05" のように2桁にする
+      }
+
+      // メッセージの横に出す時刻。日付は区切り線でわかるので、「22:03」だけにする
       function formatTime(iso) {
         var d = new Date(iso);
         if (isNaN(d.getTime())) return iso; // 読めない形式なら、そのまま出す
+        return pad(d.getHours()) + ":" + pad(d.getMinutes());
+      }
 
-        function pad(n) {
-          return String(n).padStart(2, "0"); // 1桁の数字を "05" のように2桁にする
-        }
+      // マウスを乗せたときに出す、正確な日時（"2026/11/25 01:03:42"）
+      function formatFullTime(iso) {
+        var d = new Date(iso);
+        if (isNaN(d.getTime())) return iso;
         return (
           d.getFullYear() + "/" + pad(d.getMonth() + 1) + "/" + pad(d.getDate()) + " " +
           pad(d.getHours()) + ":" + pad(d.getMinutes()) + ":" + pad(d.getSeconds())
         );
+      }
+
+      // 日付ごとに同じになる目印（"2026-11-25"。この PC のタイムゾーンでの日付）
+      function dayKey(d) {
+        return d.getFullYear() + "-" + pad(d.getMonth() + 1) + "-" + pad(d.getDate());
+      }
+
+      var DIVIDER_WEEKDAYS = ["日", "月", "火", "水", "木", "金", "土"];
+
+      // 区切り線の文字。「今日」「昨日」、それより前は「12月8日(月)」、去年以前は年も付ける
+      function formatDividerLabel(d) {
+        var now = new Date();
+        var yesterday = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1);
+        if (dayKey(d) === dayKey(now)) return "今日";
+        if (dayKey(d) === dayKey(yesterday)) return "昨日";
+        var label = (d.getMonth() + 1) + "月" + d.getDate() + "日(" + DIVIDER_WEEKDAYS[d.getDay()] + ")";
+        return d.getFullYear() === now.getFullYear() ? label : d.getFullYear() + "年" + label;
+      }
+
+      // 日付の区切り線を引き直す。メッセージを足したとき、上に読み足したとき、消したときに呼ぶ。
+      // 足し方がいろいろある（下に足す、上に足す、削除する）ので、そのつど直すより、
+      // 「全部消して、上から順に日付が変わるところへ入れ直す」ほうが間違いにくい（数百件なら一瞬で終わる）
+      function updateDateDividers() {
+        messagesEl.querySelectorAll(".date-divider").forEach(function (el) {
+          el.remove();
+        });
+        var prevKey = "";
+        messagesEl.querySelectorAll(".message").forEach(function (el) {
+          var d = new Date(el.dataset.time);
+          if (isNaN(d.getTime())) return;
+          var key = dayKey(d);
+          if (key !== prevKey) {
+            var divider = document.createElement("div");
+            divider.className = "date-divider";
+            divider.setAttribute("role", "separator"); // 読み上げソフトに「区切り」だと伝える
+            divider.innerText = formatDividerLabel(d);
+            messagesEl.insertBefore(divider, el);
+            prevKey = key;
+          }
+        });
       }
 
       // チャット欄が一番下（最新）まで見えているか。少しの誤差は許す
@@ -417,12 +467,14 @@
           var sys = document.createElement("div");
           sys.className = "message system";
           sys.setAttribute("data-id", id);
+          sys.dataset.time = m.createdAt; // 日付の区切り線を引くときに使う
           var sysText = document.createElement("span");
           sysText.innerText = m.content; // innerText なので、詰まりの文に < などがあってもタグとして動かない
           sys.appendChild(sysText);
           var sysTime = document.createElement("span");
           sysTime.className = "system-time";
           sysTime.innerText = formatTime(m.createdAt);
+          sysTime.title = formatFullTime(m.createdAt); // マウスを乗せると正確な日時が出る
           sys.appendChild(sysTime);
           return sys;
         }
@@ -430,6 +482,7 @@
         var div = document.createElement("div");
         div.className = "message " + (isMine ? "mine" : "theirs");
         div.setAttribute("data-id", id); // data-id属性にDBのIDを入れておく（削除時に特定するため）
+        div.dataset.time = m.createdAt; // 日付の区切り線を引くときに使う
 
         var meta = document.createElement("div");
         meta.className = "meta";
@@ -443,7 +496,10 @@
         } else {
           meta.appendChild(createNameEl(m.userID, m.username));
         }
-        meta.appendChild(document.createTextNode(" ・ " + formatTime(m.createdAt)));
+        var time = document.createElement("span");
+        time.innerText = " ・ " + formatTime(m.createdAt);
+        time.title = formatFullTime(m.createdAt); // マウスを乗せると正確な日時が出る
+        meta.appendChild(time);
         div.appendChild(meta);
 
         var row = document.createElement("div");
@@ -482,6 +538,7 @@
         // （上の過去ログを読んでいる最中に、他の人の発言で勝手に一番下へ飛ばさない）
         var follow = isNearBottom() || m.userID === currentUserID;
         messagesEl.appendChild(createMessageEl(m));
+        updateDateDividers(); // 日付が変わって最初のメッセージなら、区切り線が入る
         if (follow) scrollToBottom();
         if (oldestID === 0) oldestID = m.id;
         if (m.id > newestID) newestID = m.id;
@@ -521,6 +578,7 @@
           newestID = 0;
         }
         messagesEl.appendChild(buildFragment(messages));
+        updateDateDividers();
         scrollToBottom();
         if (messages.length > 0) {
           newestID = Math.max(newestID, messages[messages.length - 1].id); // 古い順なので、最後が一番新しい
@@ -535,6 +593,8 @@
         clearTimeout(loadingOlderTimer);
         var heightBefore = messagesEl.scrollHeight;
         messagesEl.insertBefore(buildFragment(data.messages || []), messagesEl.firstChild);
+        // 区切り線も高さを変えるので、スクロール位置を戻す前に引き直す
+        updateDateDividers();
         messagesEl.scrollTop += messagesEl.scrollHeight - heightBefore;
         afterHistory(data);
       }
@@ -613,6 +673,7 @@
           // data-id属性が一致するDOM要素を探して削除する
           var el = document.querySelector("[data-id='" + data.id + "']");
           if (el) el.remove();
+          updateDateDividers(); // その日のメッセージがなくなったら、区切り線も消す
 
         } else if (data.type === "blockers") {
           // 詰まりボードの一覧（入室したとき、つなぎ直したとき）。今の表示と入れ替える
@@ -857,6 +918,7 @@
         renderMembers();
         renderBoards();
         renderDeadline(); // 締切の残り時間も進める
+        updateDateDividers(); // 日付が変わったら、「今日」を「昨日」に書き換える
       }, 60000);
 
       var statusDialog = document.getElementById("status-dialog");
