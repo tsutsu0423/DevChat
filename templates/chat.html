@@ -7,7 +7,7 @@
     <!-- ?v= は版の番号。番号を変えると、ブラウザは「別のファイル」とみなして必ず読み直す
          （以前の版の CSS を覚えているブラウザでも、新しい CSS が使われるようにするため） -->
     <link rel="stylesheet" href="/static/css/base.css?v=7" />
-    <link rel="stylesheet" href="/static/css/chat.css?v=14" />
+    <link rel="stylesheet" href="/static/css/chat.css?v=15" />
     <!-- ライトとダークを決める。画面が描かれる前に色を決めたいので、body ではなく head で読む -->
     <script src="/static/js/theme.js?v=1"></script>
   </head>
@@ -33,9 +33,15 @@
         </div>
       </header>
 
-      <!-- ヘッダーの下を「チャットの列」と「サイドバー」に分ける。
-           サイドバーは PC（幅 900px 以上）でだけ出す（chat.css の @media）。狭い画面では今までどおり1列 -->
+      <!-- ヘッダーの下を列に分ける（幅は chat.css の @media で切り替える）。
+           ・1200px 以上：左に「自分とメンバー」、真ん中にチャット、右にサイドバーの3列
+           ・900〜1199px：チャットと右のサイドバーの2列（自分とメンバーは右の「チーム」タブの中）
+           ・900px 未満：チャットだけの1列 -->
       <div class="app-body">
+        <!-- 左の列（1200px 以上でだけ出す）。中身は空で、JavaScript の placePeople が
+             「自分の状況」と「メンバー」の欄を右のサイドバーからここへ移す -->
+        <aside id="people-column" class="people-column" aria-label="自分とメンバー"></aside>
+
         <main class="chat-main">
           <!-- 在室一覧：今この部屋を開いている人を並べる（サーバーの presence で書き換える）。PC ではサイドバーに出すので隠す -->
           <div id="presence-bar" aria-label="在室中のメンバー"></div>
@@ -66,7 +72,8 @@
           </div>
 
           <div class="sidebar-panel" id="panel-team" role="tabpanel" aria-labelledby="tab-team">
-            <section class="sidebar-section">
+            <!-- 「自分の状況」と「メンバー」は、1200px 以上では左の列へ移る（id は placePeople が使う） -->
+            <section class="sidebar-section" id="my-status-section">
               <h2 class="sidebar-heading">自分の状況</h2>
               <div id="my-status" class="my-status"></div>
               <button type="button" id="my-status-btn" class="sidebar-btn">状況を変える</button>
@@ -74,12 +81,12 @@
 
             <!-- 詰まり（ブロッカー）ボード。中身は JavaScript の setupBoard が作る。
                  助けが要るものなので、メンバー一覧より上に置く -->
-            <section class="sidebar-section">
+            <section class="sidebar-section" id="side-blockers-section">
               <h2 class="sidebar-heading">詰まりボード <span class="sidebar-count blockers-open-label"></span></h2>
               <div class="blocker-board"></div>
             </section>
 
-            <section class="sidebar-section">
+            <section class="sidebar-section" id="members-section">
               <h2 class="sidebar-heading">メンバー <span id="side-member-count" class="sidebar-count"></span></h2>
               <ul id="side-member-list" class="side-member-list"></ul>
               <!-- 招待、外す、抜けるは、メンバーのダイアログで行う（同じ入力欄を2か所に作らないため） -->
@@ -1138,6 +1145,33 @@
         selectTab("github");
       });
       if (localStorage.getItem(TAB_KEY) === "github") selectTab("github");
+
+      // ---- 3列（幅 1200px 以上）のときは、自分の状況とメンバーを左の列に移す ----
+      // 同じ欄を左と右の2か所に作ると、描き直しやボタンの準備も2回ずつ必要になる。
+      // そこで欄は1つだけ持ち、画面の幅に合わせて置き場所を移す（appendChild などは、
+      // すでに画面にある要素を渡すと「コピー」ではなく「移動」になり、付けた動きもそのまま残る）
+      var wideQuery = window.matchMedia("(min-width: 1200px)"); // chat.css の 3列の @media と同じ値にする
+      var peopleColumn = document.getElementById("people-column");
+      var myStatusSection = document.getElementById("my-status-section");
+      var membersSection = document.getElementById("members-section");
+      var sideBlockersSection = document.getElementById("side-blockers-section");
+      var teamTab = document.getElementById("tab-team");
+
+      function placePeople() {
+        if (wideQuery.matches) {
+          // 3列：左の列へ。右の「チーム」タブに残るのは詰まりボードだけなので、タブの名前も変える
+          peopleColumn.appendChild(myStatusSection);
+          peopleColumn.appendChild(membersSection);
+          teamTab.textContent = "詰まり";
+        } else {
+          // 2列と1列：元の位置（詰まりボードの上に自分の状況、下にメンバー）へ戻す
+          sideBlockersSection.before(myStatusSection);
+          sideBlockersSection.after(membersSection);
+          teamTab.textContent = "チーム";
+        }
+      }
+      placePeople();
+      wideQuery.addEventListener("change", placePeople); // ブラウザの幅を変えたときにも置き直す
 
       // ---- 詰まり（ブロッカー）ボード ----
       // 同じボードを PC のサイドバーと、狭い画面のダイアログの2か所に出す。
