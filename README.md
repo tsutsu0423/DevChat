@@ -125,9 +125,11 @@ GoChat/
 | `POSTGRES_PASSWORD` | DB のパスワード            | 長いランダム文字列            |
 | `POSTGRES_DB`       | DB 名                      | `gochat`                      |
 | `session_secret`    | セッション Cookie の署名鍵 | 32 バイト以上のランダム文字列 |
+| `COOKIE_SECURE`     | （省略可）`false` にすると、ログインの Cookie を http でも送る | 書かない（本番）、`false`（開発用） |
 
 - `DSN`（DB 接続文字列）は `docker-compose.yml` の中で上の3つから組み立てるので、Docker で動かすときは `.env` に書かなくて構いません。Docker を使わずに `go run .` で動かすときだけ必要です
 - `GIN_MODE=release` は `docker-compose.yml` で設定済みです
+- `COOKIE_SECURE` は、書かなければ `true`（https のときだけ Cookie を送る）です。スマホから同じ Wi-Fi の PC（`http://192.168.x.x:4001`）を開いて確かめるときなど、https ではない環境でログインしたいときだけ `false` にします。`http://localhost` は Chrome や Edge が安全とみなすので、`false` にしなくてもログインできます。本番では書かないでください
 - ランダム文字列は `openssl rand -base64 32` で作れます
 - `POSTGRES_*` は DB を初めて作るときにだけ使われます。あとから変えても既存の DB には反映されないので注意してください
 
