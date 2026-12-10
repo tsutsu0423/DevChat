@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/gin-contrib/sessions"
 	"github.com/gin-contrib/sessions/cookie"
@@ -16,6 +17,10 @@ import (
 	"github.com/gorilla/websocket"
 	"gorm.io/gorm"
 )
+
+// maxRoomNameLen は、プロジェクト名の最大文字数（home.html の入力欄の maxlength と同じ値にする）。
+// 長すぎる名前は一覧や見出しで「…」で切れて、どのプロジェクトか見分けられなくなるため
+const maxRoomNameLen = 50
 
 // BroadcastMsg はHubのbroadcastチャンネルで運ぶデータ
 // チャットの文字列だけでなく、誰が送ったか（UserID・Username）も一緒に持つ
@@ -84,6 +89,15 @@ type MemberView struct {
 	StatusAt   string `json:"statusAt,omitempty"`
 }
 
+// cookieSecure は、ログインの Cookie に Secure（https のときだけブラウザが送る印）を付けるか。
+// 普段は付ける（盗み見られる http で Cookie が流れないように）。環境変数 COOKIE_SECURE が "false" のときだけ外す。
+// 外すのは、スマホから同じ Wi-Fi の PC（http://192.168.x.x:4001）を開いて確かめるときなど、
+// https ではない開発用の環境のため（Chrome や Edge は http://localhost だけは安全とみなすので、外さなくても動く）。
+// 書き忘れても安全な側（付ける）になるよう、"false" と書いたときだけ外す
+func cookieSecure() bool {
+	return os.Getenv("COOKIE_SECURE") != "false"
+}
+
 // currentUserID は、ログイン中のユーザーの ID をセッションから取り出す
 // （authRequired を通ったあとのハンドラでだけ使う。ログインしていることは確認済み）
 func currentUserID(c *gin.Context) uint {
@@ -136,13 +150,17 @@ func main() {
 		log.Println("警告: session_secret が短すぎます。32文字以上のランダムな文字列にしてください")
 	}
 
+	if !cookieSecure() {
+		log.Println("警告: COOKIE_SECURE=false のため、ログインの Cookie を http でも送ります。本番では使わないでください")
+	}
+
 	store := cookie.NewStore([]byte(sessionSecret))
 	r.Use(sessions.Sessions("session", store))
 
 	store.Options(sessions.Options{
 		Path:     "/",
 		MaxAge:   86400 * 30, // 30日
-		Secure:   true,
+		Secure:   cookieSecure(),
 		HttpOnly: true,
 		SameSite: http.SameSiteLaxMode,
 	})
@@ -210,10 +228,17 @@ func main() {
 		})
 
 		// 部屋を新規作成する
+		// 返事は JSON（成功：{"id": 部屋のID}、失敗：{"error": "理由"}）。
+		// home.html の JavaScript が受け取り、失敗したらフォームの上に理由を出す
 		authorized.POST("/rooms", func(c *gin.Context) {
 			name := strings.TrimSpace(c.PostForm("name")) // 前後の空白を取る（空白だけの名前を防ぐ）
 			if name == "" {
-				c.String(http.StatusBadRequest, "プロジェクト名を入力してください")
+				c.JSON(http.StatusBadRequest, gin.H{"error": "プロジェクト名を入力してください"})
+				return
+			}
+			// 文字数は utf8.RuneCountInString で数える（len だと日本語1文字を3と数えてしまう）
+			if utf8.RuneCountInString(name) > maxRoomNameLen {
+				c.JSON(http.StatusBadRequest, gin.H{"error": fmt.Sprintf("プロジェクト名は%d文字以内にしてください", maxRoomNameLen)})
 				return
 			}
 
@@ -221,8 +246,8 @@ func main() {
 
 			// 部屋の作成と、作成者をメンバーに入れるのを「両方成功するか、両方なかったことにするか」にする
 			// （トランザクション）。部屋だけできて作成者がメンバーにいないと、誰も入れない部屋が残るため
+			room := Room{Name: name, CreatedBy: currentUserID}
 			err := db.Transaction(func(tx *gorm.DB) error {
-				room := Room{Name: name, CreatedBy: currentUserID}
 				if err := tx.Create(&room).Error; err != nil {
 					return err
 				}
@@ -231,11 +256,11 @@ func main() {
 			if err != nil {
 				// 部屋名の重複は許しているので、ここに来るのは DB の不調などのとき
 				log.Printf("部屋を作成できませんでした: %v", err)
-				c.String(http.StatusInternalServerError, "プロジェクトを作成できませんでした。もう一度お試しください")
+				c.JSON(http.StatusInternalServerError, gin.H{"error": "プロジェクトを作成できませんでした。もう一度お試しください"})
 				return
 			}
 
-			c.Redirect(http.StatusFound, "/")
+			c.JSON(http.StatusCreated, gin.H{"id": room.ID})
 		})
 
 		// 部屋を削除する（作成者本人のみ）
@@ -249,19 +274,24 @@ func main() {
 				return
 			}
 
-			// 接続中のユーザーがいれば、部屋が削除されたことを知らせる
-			// （知らせを受けたクライアント側がWebSocketを閉じてホームへ戻る）
-			hubsMu.Lock()
-			h, ok := hubs[room.ID]
-			hubsMu.Unlock()
-			if ok {
-				h.NotifyRoomDeleted()
-			}
-
+			// 先に DB から消す。こうすると、このあと画面や WebSocket を開こうとした人は
+			// roomForMember で「見つかりません」になり、削除された部屋に入れない
 			db.Where("room_id = ?", room.ID).Delete(&ChatMessage{})
 			db.Where("room_id = ?", room.ID).Delete(&RoomMember{})
 			db.Where("room_id = ?", room.ID).Delete(&Blocker{})
 			db.Delete(&room)
+
+			// 部屋の Hub を一覧（hubs）から外し、接続中の人に知らせて切る
+			// （知らせを受けたブラウザはホームへ戻る）。
+			// 一覧から外すのは、プロジェクト一覧の人数の問い合わせなどで、削除された部屋の Hub を探さないようにするため
+			// （Hub の goroutine 自体は残る。理由は hub.go の roomDeleted の説明を参照）
+			hubsMu.Lock()
+			h, ok := hubs[room.ID]
+			delete(hubs, room.ID)
+			hubsMu.Unlock()
+			if ok {
+				h.NotifyRoomDeleted()
+			}
 
 			c.Status(http.StatusNoContent)
 		})
