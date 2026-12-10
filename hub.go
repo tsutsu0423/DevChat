@@ -34,6 +34,9 @@ const (
 	maxStatusTextLen = 50
 	// statusMinInterval: 1接続から状況の変更を受け付ける最短間隔（連打で DB への書き込みと全員への配信が続かないように）
 	statusMinInterval = 1 * time.Second
+	// staleStatusAfter: 不在だった人が戻ってきたとき、状況を設定してからこれ以上たっていれば「未設定」に戻す。
+	// 何日も前の「作業中」がそのまま出ないように。スリープや Wi-Fi の切り替えで少し切れただけなら残る長さにしている
+	staleStatusAfter = 12 * time.Hour
 )
 
 // statusLabels は、状況ステータスとして受け付ける値（画面に出す名前は chat.html の STATUS_LABELS）。
@@ -295,6 +298,10 @@ func (h *Hub) run() {
 			if _, ok := h.statuses[c.userID]; !ok {
 				h.statuses[c.userID] = loadStatus(h.id, c.userID)
 			}
+			// 不在だった人が戻ってきた（ほかのタブでもまだ部屋にいなかった）なら、古い状況を消す
+			if !h.userPresent(c.userID) {
+				h.clearStaleStatus(c.userID)
+			}
 			h.clients[c] = true
 			h.presenceChanged = true
 
@@ -474,6 +481,37 @@ func loadStatus(roomID, userID uint) UserStatus {
 // handleStatus は状況を DB に保存し、在室一覧を送り直す（届いた状況は在室一覧の中で全員に届く）。
 // メッセージの保存（handleChat）と同じく Hub の goroutine で行うので、
 // 同じ人が2つのタブからほぼ同時に変えても、DB と statuses の中身が食い違わない
+// userPresent は、その人がこの部屋に1つでも接続（タブ）を開いているか（Hub の goroutine だけが呼ぶ）
+func (h *Hub) userPresent(userID uint) bool {
+	for c := range h.clients {
+		if c.userID == userID {
+			return true
+		}
+	}
+	return false
+}
+
+// clearStaleStatus は、状況を設定してから staleStatusAfter 以上たっていれば「未設定」に戻す（Hub の goroutine だけが呼ぶ）。
+// ただし、未解決の詰まりがある人の「詰まり中」は消さない（詰まりボードと状況がずれないように。
+// 詰まりが解決すれば、詰まりボードの連動で「作業中」に戻る）
+func (h *Hub) clearStaleStatus(userID uint) {
+	st := h.statuses[userID]
+	if st.Status == "" || time.Since(st.At) < staleStatusAfter {
+		return
+	}
+	if st.Status == "stuck" && hasOpenBlocker(h.id, userID) {
+		return
+	}
+	res := db.Model(&RoomMember{}).
+		Where("room_id = ? AND user_id = ?", h.id, userID).
+		Updates(map[string]interface{}{"status": "", "status_text": "", "status_at": nil})
+	if res.Error != nil {
+		log.Printf("古い状況を消せませんでした: %v", res.Error)
+		return
+	}
+	h.statuses[userID] = UserStatus{}
+}
+
 func (h *Hub) handleStatus(req StatusReq) {
 	// 部屋を開いていない人の状況は覚えていないことがあるので、そのときは DB から読む
 	if _, ok := h.statuses[req.UserID]; !ok {
