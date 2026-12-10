@@ -21,6 +21,8 @@ services:
     environment:
       DSN: host=db user=${POSTGRES_USER} password=${POSTGRES_PASSWORD} dbname=${POSTGRES_DB} port=5432 sslmode=disable
       session_secret: ${session_secret}
+      # .env に COOKIE_SECURE がなければ true（https のときだけ Cookie を送る）。:-true は「空なら true」という意味
+      COOKIE_SECURE: ${COOKIE_SECURE:-true}
       GIN_MODE: release
     depends_on:
       db:
