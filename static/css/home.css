@@ -75,9 +75,10 @@ main {
 }
 
 .room-name {
-  flex: 1;
+  /* 空きがあっても広がらず（0）、足りないときだけ縮む（1）。広がると、人数を名前のすぐ右に寄せている
+     .room-online の margin-right: auto の空きまで名前が使ってしまい、人数が入室ボタンにくっつく */
+  flex: 0 1 auto;
   min-width: 0; /* これがないと、長い名前のときに縮まず、人数や入室ボタンを押し出してしまう */
-  margin-right: 10px;
   overflow: hidden;
   text-overflow: ellipsis; /* 入りきらない名前は「…」で省略する（全体はマウスを乗せると見える） */
   white-space: nowrap;
@@ -94,6 +95,9 @@ main {
   margin-left: 8px;
   margin-right: auto;
   padding-left: 12px;
+  padding-right: 10px; /* 長い名前で詰まったときも、入室ボタンとの間をあける */
+  flex-shrink: 0; /* 長い名前のときも、人数は縮めない（縮むのは名前だけ） */
+  white-space: nowrap;
 }
 
 .room-online::before {
