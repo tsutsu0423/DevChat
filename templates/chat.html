@@ -7,7 +7,7 @@
     <!-- ?v= は版の番号。番号を変えると、ブラウザは「別のファイル」とみなして必ず読み直す
          （以前の版の CSS を覚えているブラウザでも、新しい CSS が使われるようにするため） -->
     <link rel="stylesheet" href="/static/css/base.css?v=8" />
-    <link rel="stylesheet" href="/static/css/chat.css?v=16" />
+    <link rel="stylesheet" href="/static/css/chat.css?v=17" />
     <!-- ライトとダークを決める。画面が描かれる前に色を決めたいので、body ではなく head で読む -->
     <script src="/static/js/theme.js?v=1"></script>
   </head>
@@ -1022,14 +1022,13 @@
         dot.className = "presence-dot" + (present ? (present.idle ? " idle" : " online") : "");
         dot.title = present ? (present.idle ? "在室中（離席中）" : "在室中") : "不在";
         li.appendChild(dot);
-        // 名前の下に状況を出す。在室中の人は presence のほうが新しいので、そちらを使う
-        var info = presentUsers.find(function (u) {
-          return u.id === m.id;
-        }) || m;
+        // 名前の下に状況を出す。出すのは在室中の人だけ（presence の状況を使う）。
+        // 不在の人に DB に残った状況を出すと、何日も前の「作業中」がそのまま見えて、今も作業しているように誤解されるため
         var nameBox = document.createElement("span");
         nameBox.className = "member-name";
         nameBox.appendChild(createNameEl(m.id, m.username));
-        var summary = statusSummary(info);
+        var info = present;
+        var summary = info ? statusSummary(info) : "";
         if (summary) {
           var st = document.createElement("span");
           st.className = "member-status";
@@ -1434,7 +1433,7 @@
         title.innerText = b.title;
         li.appendChild(title);
 
-        // 「chiwa · 25分前から」や「chiwa · 解決済み」
+        // 「tsutsu · 25分前から」や「tsutsu · 解決済み」
         var meta = document.createElement("div");
         meta.className = "blocker-meta";
         meta.appendChild(createNameEl(b.userID, isMineBlocker ? b.username + "（自分）" : b.username));
