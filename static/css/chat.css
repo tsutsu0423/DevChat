@@ -1111,6 +1111,25 @@ form#composer {
   font-size: 10px;
 }
 
+/* 日付の区切り線（「──── 今日 ────」）。chat.html の updateDateDividers が、日付が変わるところに入れる */
+.date-divider {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin: 14px 0 6px;
+  color: var(--muted);
+  font-size: 11px;
+  white-space: nowrap;
+}
+
+/* 文字の左右に線を引く（::before と ::after は、要素の前後に CSS だけで足せる部品） */
+.date-divider::before,
+.date-divider::after {
+  content: "";
+  flex: 1; /* 残りの幅いっぱいに伸ばす */
+  border-top: 1px solid var(--border);
+}
+
 /* ---- PC（幅 900px 以上）：チャット画面だけ、画面いっぱいに広げて右にサイドバーを出す ----
    .app はプロジェクト一覧（home.html）でも使っているので、.chat-app を付けたチャット画面だけに効かせる */
 @media (min-width: 900px) {
