@@ -59,6 +59,9 @@ type WSMessage struct {
 	// 詰まりボードで使う。"blockers" は一覧をまとめて（入室したとき）、"blocker" は1件が増えたか変わったとき
 	Blockers []BlockerView `json:"blockers,omitempty"`
 	Blocker  *BlockerView  `json:"blocker,omitempty"`
+
+	// 締切（type が "deadline"）で使う。RFC 3339 の UTC。空（JSON に出てこない）なら締切は未設定
+	Deadline string `json:"deadline,omitempty"`
 }
 
 // RoomView はホーム画面（/rooms）がJSONで返す部屋1件分の情報
@@ -386,6 +389,7 @@ func main() {
 
 		// 詰まりボード（blockers.go）
 		registerBlockerRoutes(authorized)
+		registerDeadlineRoutes(authorized)
 
 		// 部屋ごとのチャット画面（メンバーだけ）
 		authorized.GET("/rooms/:id", func(c *gin.Context) {
