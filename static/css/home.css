@@ -9,6 +9,17 @@ main {
   overflow-y: auto;
 }
 
+/* 作成できなかったときの理由（見た目はログイン画面の .form-error と同じ） */
+.create-error {
+  margin: 0 0 12px;
+  padding: 10px 12px;
+  border-radius: 8px;
+  background: var(--danger-bg);
+  color: var(--danger);
+  font-size: 13px;
+  line-height: 1.5;
+}
+
 .create-form {
   display: flex;
   gap: 8px;
@@ -64,6 +75,12 @@ main {
 }
 
 .room-name {
+  flex: 1;
+  min-width: 0; /* これがないと、長い名前のときに縮まず、人数や入室ボタンを押し出してしまう */
+  margin-right: 10px;
+  overflow: hidden;
+  text-overflow: ellipsis; /* 入りきらない名前は「…」で省略する（全体はマウスを乗せると見える） */
+  white-space: nowrap;
   font-size: 14px;
   font-weight: 600;
 }
