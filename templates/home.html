@@ -7,7 +7,7 @@
     <!-- ?v= は版の番号。Cloudflare が CSS を約1日覚えているので、CSS を変えたら番号を上げて別のファイルとして読ませる -->
     <link rel="stylesheet" href="/static/css/base.css?v=8" />
     <link rel="stylesheet" href="/static/css/chat.css?v=16" />
-    <link rel="stylesheet" href="/static/css/home.css?v=2" />
+    <link rel="stylesheet" href="/static/css/home.css?v=3" />
     <!-- ライトとダークを決める。画面が描かれる前に色を決めたいので、body ではなく head で読む -->
     <script src="/static/js/theme.js?v=1"></script>
   </head>
@@ -26,8 +26,13 @@
       </header>
 
       <main>
-        <form class="create-form" method="POST" action="/rooms">
-          <input type="text" name="name" placeholder="新規プロジェクト名" required />
+        <!-- 作成できなかったときの理由（ログイン画面と同じく、フォームの上に出す） -->
+        <p id="create-error" class="create-error" role="alert" hidden></p>
+
+        <!-- 送るのは下の JavaScript（fetch）。失敗しても画面が切り替わらず、入力した名前が残る -->
+        <form id="create-form" class="create-form" method="POST" action="/rooms">
+          <!-- maxlength は chat.go の maxRoomNameLen と同じ値にする -->
+          <input type="text" id="create-name" name="name" placeholder="新規プロジェクト名（50文字まで）" maxlength="50" required />
           <button type="submit">＋ 作成</button>
         </form>
 
@@ -67,6 +72,7 @@
           var name = document.createElement("span");
           name.className = "room-name";
           name.innerText = room.name;
+          name.title = room.name; // 長い名前は「…」で切れるので、マウスを乗せると全体が見えるようにする
           li.appendChild(name);
 
           var online = document.createElement("span");
@@ -112,6 +118,41 @@
           }
         });
       }
+
+      // プロジェクトを作成する。フォームをそのまま送ると、失敗したときに画面が切り替わって
+      // 入力した名前が消えるので、fetch で送り、失敗したらフォームの上に理由を出す
+      var createForm = document.getElementById("create-form");
+      var createName = document.getElementById("create-name");
+      var createError = document.getElementById("create-error");
+
+      function showCreateError(message) {
+        createError.innerText = message;
+        createError.hidden = false;
+      }
+
+      createForm.addEventListener("submit", function (e) {
+        e.preventDefault(); // ページを読み込み直さないようにする
+        createError.hidden = true;
+
+        fetch("/rooms", { method: "POST", body: new URLSearchParams({ name: createName.value }) })
+          .then(function (res) {
+            // 成功でも失敗でも、中身は JSON。res.ok（200番台か）と一緒に次へ渡す
+            return res.json().then(function (data) {
+              return { ok: res.ok, data: data };
+            });
+          })
+          .then(function (r) {
+            if (r.ok) {
+              createName.value = "";
+              loadRooms();
+            } else {
+              showCreateError(r.data.error || "プロジェクトを作成できませんでした");
+            }
+          })
+          .catch(function () {
+            showCreateError("通信に失敗しました。もう一度お試しください");
+          });
+      });
 
       loadRooms();
       // 他の人の入退室に合わせて在室人数がだいたい最新になるよう、定期的に再取得する
