@@ -276,6 +276,11 @@ func (h *Hub) run() {
 			case c.send <- blockersMessage(h.id):
 			default:
 			}
+			// 締切も同じ考え方で送る（締切の変更の Publish もこの goroutine を通る）
+			select {
+			case c.send <- deadlineMessage(h.id):
+			default:
+			}
 			// 在室一覧に状況を付けるため、まだ覚えていなければ DB から読む
 			if _, ok := h.statuses[c.userID]; !ok {
 				h.statuses[c.userID] = loadStatus(h.id, c.userID)
