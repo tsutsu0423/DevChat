@@ -74,6 +74,10 @@ type Hub struct {
 	// presenceChanged: 在室者が変わった目印。run() が1つのイベントを処理し終えたら、
 	// これが立っていれば在室一覧を全員に送る（Hub の goroutine だけが読み書きする）
 	presenceChanged bool
+
+	// deleted: 部屋が削除された目印（Hub の goroutine だけが読み書きする）。
+	// 立ったあとは、新しい接続を受け付けず、届いたチャットや状況も DB に保存しない
+	deleted bool
 }
 
 // KickReq は「このユーザーの接続を部屋から外して」という依頼（メンバーから外した・自分で抜けたとき）。
@@ -218,7 +222,7 @@ func (h *Hub) OnlineCount() int {
 	return <-reply
 }
 
-// NotifyRoomDeleted はこの部屋がDB上で削除されたことを、接続中の全クライアントに知らせる。
+// NotifyRoomDeleted はこの部屋がDB上で削除されたことを、接続中の全クライアントに知らせて、接続を切る。
 // h.clientsをHTTPハンドラ側から直接触らないように、こちらもchannel経由でHubの
 // goroutineに処理してもらう（OnlineCountと同じ考え方）
 func (h *Hub) NotifyRoomDeleted() {
@@ -253,6 +257,12 @@ func (h *Hub) run() {
 	for {
 		select {
 		case c := <-h.register:
+			// 削除された部屋には入れない。削除の直前に WebSocket の確認を通った接続が、
+			// 削除のあとに登録しに来ることがあるので、ここでも断る（c.send を閉じると writePump が接続を閉じる）
+			if h.deleted {
+				close(c.send)
+				break // select を抜ける（for は続く）
+			}
 			// 部屋に加える前に、最新の履歴を送る。
 			// メッセージの DB 保存（handleChat）もこの goroutine で1つずつ行っているので、
 			// ここで読んだ履歴には「今までに保存されたメッセージ」がすべて入っていて、
@@ -296,7 +306,10 @@ func (h *Hub) run() {
 			}
 
 		case bm := <-h.broadcast:
-			h.handleChat(bm)
+			// 削除のあと、接続が閉じきるまでの間に届いたチャットは、削除された部屋に保存しない
+			if !h.deleted {
+				h.handleChat(bm)
+			}
 
 		case req := <-h.deleteReq:
 			h.handleDelete(req)
@@ -309,11 +322,28 @@ func (h *Hub) run() {
 			reply <- len(h.presentUsers())
 
 		case <-h.roomDeleted:
+			// 全員に「削除された」と知らせてから、全員の接続を切る。
+			// 知らせるだけで切らないと、開発者ツールなどで接続を残したまま、削除された部屋に書き込めてしまう。
+			// 知らせを送ってから c.send を閉じるので、writePump は知らせを送り終えてから接続を閉じる（kickUser と同じ）
+			h.deleted = true
 			msg, _ := json.Marshal(WSMessage{Type: "roomDeleted"})
-			h.send(msg)
+			for c := range h.clients {
+				select {
+				case c.send <- msg:
+				default:
+				}
+				close(c.send)
+				delete(h.clients, c)
+			}
+			// この goroutine（run）は終わらせない。切った接続の readPump が、このあと unregister に
+			// 「抜けます」と送ってくるので、受け取る側がいないとその goroutine が止まったままになるため。
+			// 誰もいない Hub が待っているだけなら、ほとんど資源を使わない
 
 		case req := <-h.statusReq:
-			h.handleStatus(req)
+			// 削除された部屋のメンバーの行に、状況を書かない
+			if !h.deleted {
+				h.handleStatus(req)
+			}
 
 		case msg := <-h.publish:
 			h.send(msg)
