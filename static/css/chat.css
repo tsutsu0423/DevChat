@@ -1087,6 +1087,7 @@ form#composer {
 }
 
 .blocker-resolved summary {
+  width: fit-content; /* 標準では横幅いっぱいに広がり、文字のない右端まで押せてしまうので、文字の幅にする */
   color: var(--muted);
   cursor: pointer;
 }
