@@ -598,8 +598,9 @@ form#composer {
   background: #8e7cc3; /* 仮眠中：紫 */
 }
 
-/* 自分の状況を変えるダイアログ（大きさや角の丸みはメンバーのダイアログと同じ） */
-#status-dialog {
+/* 自分の状況を変えるダイアログと、締切のダイアログ（大きさや角の丸みはメンバーのダイアログと同じ） */
+#status-dialog,
+#deadline-dialog {
   width: min(360px, calc(100% - 32px));
   padding: 18px 20px;
   border: none;
@@ -608,7 +609,8 @@ form#composer {
   color: var(--text);
 }
 
-#status-dialog::backdrop {
+#status-dialog::backdrop,
+#deadline-dialog::backdrop {
   background: var(--backdrop);
 }
 
@@ -647,7 +649,8 @@ form#composer {
   color: var(--muted);
 }
 
-#status-text {
+#status-text,
+#deadline-input {
   box-sizing: border-box;
   width: 100%;
   padding: 8px 12px;
@@ -660,7 +663,8 @@ form#composer {
   outline: none;
 }
 
-#status-text:focus {
+#status-text:focus,
+#deadline-input:focus {
   border-color: var(--accent);
 }
 
@@ -741,6 +745,99 @@ form#composer {
 
 .sidebar-count {
   font-weight: normal;
+}
+
+/* ---- 締切 ---- */
+/* 残り時間（サイドバーでは大きく出す）。data-urgency は chat.html の renderDeadline が付ける */
+.deadline-remaining {
+  margin: 0;
+  font-size: 18px;
+  font-weight: 600;
+  color: var(--text);
+}
+
+.deadline-remaining[data-urgency="soon"] {
+  color: var(--soon-text); /* 残り3時間を切った：オレンジ */
+}
+
+.deadline-remaining[data-urgency="urgent"] {
+  color: var(--urgent-text); /* 残り1時間を切った：赤 */
+}
+
+/* 未設定と、締切を過ぎたあとは目立たせない */
+.deadline-remaining[data-urgency="none"],
+.deadline-remaining[data-urgency="over"] {
+  color: var(--muted);
+  font-size: 14px;
+}
+
+/* 締切の日時（「12/12(土) 18:00 まで」）や、未設定のときの説明 */
+.deadline-at {
+  margin: 2px 0 10px;
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+/* 狭い画面用の、チャットの上の細い帯（PC ではサイドバーに出すので、ファイルの最後の @media で隠す） */
+.deadline-bar {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  padding: 6px 16px;
+  border-bottom: 1px solid var(--border);
+  font-size: 12px;
+}
+
+/* display: flex を付けると hidden 属性が効かなくなるので、hidden のときは明示的に隠す */
+.deadline-bar[hidden] {
+  display: none;
+}
+
+.deadline-bar .deadline-remaining {
+  font-size: 13px;
+}
+
+.deadline-bar .deadline-at {
+  margin: 0;
+}
+
+/* 締切がないとき（作成者にだけ帯が出る）は、「締切を設定」のボタンだけにする */
+.deadline-bar.empty .deadline-remaining,
+.deadline-bar.empty .deadline-at {
+  display: none;
+}
+
+.deadline-bar-btn {
+  margin-left: auto; /* 帯の右端に寄せる */
+  padding: 0;
+  border: none;
+  background: none;
+  color: var(--accent-text);
+  font: inherit;
+  cursor: pointer;
+}
+
+.deadline-bar-btn:hover {
+  text-decoration: underline;
+}
+
+/* ダイアログの「締切を消す」（保存より目立たせない） */
+.deadline-clear {
+  width: 100%;
+  margin-top: 8px;
+  padding: 8px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: none;
+  color: var(--danger);
+  font: inherit;
+  font-size: 13px;
+  cursor: pointer;
+}
+
+.deadline-clear:hover {
+  border-color: var(--danger);
 }
 
 /* まだ作っていない機能の場所 */
@@ -1036,7 +1133,8 @@ form#composer {
   /* 在室の帯とヘッダーの「メンバー」「詰まり」は、サイドバーと同じ内容なので PC では隠す */
   #presence-bar,
   #members-btn,
-  #blockers-btn {
+  #blockers-btn,
+  #deadline-bar {
     display: none;
   }
 
