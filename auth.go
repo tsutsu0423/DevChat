@@ -170,7 +170,7 @@ func logoutHandler(c *gin.Context) {
 	session.Options(sessions.Options{
 		Path:     "/",
 		MaxAge:   -1,
-		Secure:   true,
+		Secure:   cookieSecure(), // ログインのときと同じにする（違うと、消す Cookie と別物と扱われることがある）
 		HttpOnly: true,
 		SameSite: http.SameSiteLaxMode,
 	})
