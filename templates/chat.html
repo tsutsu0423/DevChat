@@ -6,8 +6,8 @@
     <title>{{.RoomName}} | DevChat</title>
     <!-- ?v= は版の番号。番号を変えると、ブラウザは「別のファイル」とみなして必ず読み直す
          （以前の版の CSS を覚えているブラウザでも、新しい CSS が使われるようにするため） -->
-    <link rel="stylesheet" href="/static/css/base.css?v=7" />
-    <link rel="stylesheet" href="/static/css/chat.css?v=15" />
+    <link rel="stylesheet" href="/static/css/base.css?v=8" />
+    <link rel="stylesheet" href="/static/css/chat.css?v=16" />
     <!-- ライトとダークを決める。画面が描かれる前に色を決めたいので、body ではなく head で読む -->
     <script src="/static/js/theme.js?v=1"></script>
   </head>
@@ -46,6 +46,14 @@
           <!-- 在室一覧：今この部屋を開いている人を並べる（サーバーの presence で書き換える）。PC ではサイドバーに出すので隠す -->
           <div id="presence-bar" aria-label="在室中のメンバー"></div>
 
+          <!-- 締切の帯（狭い画面用。PC では右のサイドバーに出すので隠す）。
+               締切がないときは隠す。ただし作成者には「締切を設定」のボタンを出すため、帯を残す -->
+          <div id="deadline-bar" class="deadline-bar" hidden>
+            <span class="deadline-remaining"></span>
+            <span class="deadline-at"></span>
+            {{if .IsOwner}}<button type="button" class="deadline-edit-btn deadline-bar-btn">締切を設定</button>{{end}}
+          </div>
+
           <div id="messages"></div>
           <p id="typing-indicator"></p>
           <!-- 送信できなかったときの理由を出す場所（role="status" で読み上げソフトにも伝わる） -->
@@ -59,10 +67,14 @@
         </main>
 
         <aside class="sidebar" aria-label="プロジェクトの情報">
-          <!-- 締切とフェーズ（あとで作る。タブを切り替えても常に見えるよう、タブの上に置く） -->
+          <!-- 締切（タブを切り替えても常に見えるよう、タブの上に置く）。
+               中身（残り時間と日時）は JavaScript の renderDeadline が入れる -->
           <section class="sidebar-deadline">
-            <h2 class="sidebar-heading">締切とフェーズ</h2>
-            <p class="sidebar-placeholder">準備中です</p>
+            <h2 class="sidebar-heading">締切</h2>
+            <p class="deadline-remaining"></p>
+            <p class="deadline-at"></p>
+            <!-- 締切を変えられるのは作成者だけなので、作成者にだけボタンを出す（サーバーでも必ず確かめている） -->
+            {{if .IsOwner}}<button type="button" class="sidebar-btn deadline-edit-btn">締切を設定</button>{{end}}
           </section>
 
           <!-- タブ。role="tab" などは、読み上げソフトに「タブ」だと伝えるための印 -->
@@ -141,6 +153,24 @@
       </div>
       <div class="blocker-board"></div>
     </dialog>
+
+    <!-- 締切を設定するダイアログ（作成者だけ） -->
+    {{if .IsOwner}}
+    <dialog id="deadline-dialog" aria-labelledby="deadline-title">
+      <div class="dialog-head">
+        <h2 id="deadline-title">締切</h2>
+        <button type="button" id="deadline-close" class="dialog-close" aria-label="閉じる">×</button>
+      </div>
+      <form id="deadline-form">
+        <label for="deadline-input" class="status-text-label">締切の日時（この PC の時刻で入力します）</label>
+        <!-- datetime-local：日付と時刻を選べる入力欄。値はタイムゾーンを持たないので、送る前に UTC に直す -->
+        <input type="datetime-local" id="deadline-input" required />
+        <p id="deadline-error" class="members-error" role="status"></p>
+        <button type="submit" class="status-save">保存</button>
+        <button type="button" id="deadline-clear" class="deadline-clear">締切を消す</button>
+      </form>
+    </dialog>
+    {{end}}
 
     <!-- 自分の状況を変えるダイアログ（在室の帯の、自分の名前を押すと開く） -->
     <dialog id="status-dialog" aria-labelledby="status-title">
@@ -597,6 +627,11 @@
           blockers[data.blocker.id] = data.blocker;
           renderBoards();
 
+        } else if (data.type === "deadline") {
+          // 締切（入室したとき、つなぎ直したとき、作成者が変えたとき）。空なら未設定
+          deadlineISO = data.deadline || "";
+          renderDeadline();
+
         } else if (data.type === "blockerDeleted") {
           delete blockers[data.id];
           renderBoards();
@@ -821,6 +856,7 @@
         renderPresence();
         renderMembers();
         renderBoards();
+        renderDeadline(); // 締切の残り時間も進める
       }, 60000);
 
       var statusDialog = document.getElementById("status-dialog");
@@ -1172,6 +1208,128 @@
       }
       placePeople();
       wideQuery.addEventListener("change", placePeople); // ブラウザの幅を変えたときにも置き直す
+
+      // ---- 締切カウントダウン ----
+      // 締切はサーバーから type:"deadline" で届く（RFC 3339 の UTC。空なら未設定）。
+      // 残り時間はこのブラウザの時計で数える（サーバーに毎分聞かなくてよいように）。
+      // 同じ表示を、PC の右のサイドバーと、狭い画面のチャットの上の帯の2か所に出す
+      var deadlineISO = "";
+      var deadlineBar = document.getElementById("deadline-bar");
+      var WEEKDAYS = ["日", "月", "火", "水", "木", "金", "土"];
+
+      // 残り時間を「2日 3時間」「3時間 12分」「12分」の形にする（大きい単位2つまで。細かすぎると読みにくいので）
+      function formatRemaining(ms) {
+        var minutes = Math.floor(ms / 60000);
+        if (minutes < 1) return "1分未満";
+        var days = Math.floor(minutes / (60 * 24));
+        var hours = Math.floor(minutes / 60) % 24;
+        var mins = minutes % 60;
+        if (days > 0) return days + "日" + (hours > 0 ? " " + hours + "時間" : "");
+        if (hours > 0) return hours + "時間" + (mins > 0 ? " " + mins + "分" : "");
+        return mins + "分";
+      }
+
+      // 締切の日時を、見ている人のタイムゾーンで「12/12(土) 18:00」の形にする
+      function formatDeadlineAt(date) {
+        var hh = String(date.getHours()).padStart(2, "0");
+        var mm = String(date.getMinutes()).padStart(2, "0");
+        return (date.getMonth() + 1) + "/" + date.getDate() + "(" + WEEKDAYS[date.getDay()] + ") " + hh + ":" + mm;
+      }
+
+      function renderDeadline() {
+        var remainingText, atText, urgency;
+        if (!deadlineISO) {
+          remainingText = "未設定";
+          atText = IS_OWNER ? "締切を設定すると、残り時間がここに出ます" : "作成者が締切を設定すると、残り時間がここに出ます";
+          urgency = "none";
+        } else {
+          var at = new Date(deadlineISO);
+          var ms = at.getTime() - Date.now();
+          atText = formatDeadlineAt(at) + " まで";
+          if (ms <= 0) {
+            remainingText = "締切を過ぎました";
+            urgency = "over";
+          } else {
+            remainingText = "残り " + formatRemaining(ms);
+            // 残り1時間を切ったら赤、3時間を切ったらオレンジにして、急ぐ度合いがひと目でわかるようにする
+            urgency = ms < 60 * 60 * 1000 ? "urgent" : ms < 3 * 60 * 60 * 1000 ? "soon" : "normal";
+          }
+        }
+
+        document.querySelectorAll(".deadline-remaining").forEach(function (el) {
+          el.innerText = remainingText;
+          el.dataset.urgency = urgency; // 色は chat.css の .deadline-remaining[data-urgency=...]
+        });
+        document.querySelectorAll(".deadline-at").forEach(function (el) {
+          el.innerText = atText;
+        });
+        document.querySelectorAll(".deadline-edit-btn").forEach(function (el) {
+          el.innerText = deadlineISO ? "締切を変える" : "締切を設定";
+        });
+
+        // 狭い画面の帯は、締切があるときか、設定できる作成者のときだけ出す
+        deadlineBar.hidden = !deadlineISO && !IS_OWNER;
+        // 締切がないときの帯は、作成者向けの長い説明を省いて「締切を設定」のボタンだけにする
+        deadlineBar.classList.toggle("empty", !deadlineISO);
+      }
+      renderDeadline();
+
+      // 締切を設定するダイアログ（作成者だけ。作成者でなければ HTML にないので何もしない）
+      var deadlineDialog = document.getElementById("deadline-dialog");
+      if (deadlineDialog) {
+        var deadlineInput = document.getElementById("deadline-input");
+        var deadlineError = document.getElementById("deadline-error");
+
+        // Date を、datetime-local の入力欄の形「2026-12-12T18:00」（この PC の時刻）にする
+        function toLocalInputValue(date) {
+          function pad(n) {
+            return String(n).padStart(2, "0");
+          }
+          return date.getFullYear() + "-" + pad(date.getMonth() + 1) + "-" + pad(date.getDate()) +
+            "T" + pad(date.getHours()) + ":" + pad(date.getMinutes());
+        }
+
+        function openDeadlineDialog() {
+          deadlineError.innerText = "";
+          // 今の締切があればそれを、なければ空にしておく。過去の日時は選べないよう、最小値を今にする
+          deadlineInput.value = deadlineISO ? toLocalInputValue(new Date(deadlineISO)) : "";
+          deadlineInput.min = toLocalInputValue(new Date());
+          deadlineDialog.showModal();
+        }
+
+        // 締切を保存する（value が空なら締切を消す）。サーバーが全員に知らせるので、ここでは表示を変えない
+        function saveDeadline(value) {
+          fetch(window.location.pathname + "/deadline", { method: "POST", body: new URLSearchParams({ deadline: value }) })
+            .then(function (res) {
+              if (res.ok) {
+                deadlineDialog.close();
+                return;
+              }
+              return res.json().then(function (data) {
+                deadlineError.innerText = data.error || "保存できませんでした";
+              });
+            })
+            .catch(function () {
+              deadlineError.innerText = "通信に失敗しました";
+            });
+        }
+
+        document.querySelectorAll(".deadline-edit-btn").forEach(function (el) {
+          el.addEventListener("click", openDeadlineDialog);
+        });
+        document.getElementById("deadline-close").addEventListener("click", function () {
+          deadlineDialog.close();
+        });
+        document.getElementById("deadline-form").addEventListener("submit", function (e) {
+          e.preventDefault(); // ページを読み込み直さないようにする
+          // 入力欄の値はタイムゾーンを持たない。new Date() はこの PC の時刻として読むので、
+          // toISOString() で UTC（例：2026-12-12T09:00:00.000Z）に直してからサーバーへ送る
+          saveDeadline(new Date(deadlineInput.value).toISOString());
+        });
+        document.getElementById("deadline-clear").addEventListener("click", function () {
+          if (confirm("締切を消しますか？")) saveDeadline("");
+        });
+      }
 
       // ---- 詰まり（ブロッカー）ボード ----
       // 同じボードを PC のサイドバーと、狭い画面のダイアログの2か所に出す。
