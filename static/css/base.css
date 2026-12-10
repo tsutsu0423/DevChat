@@ -22,6 +22,10 @@
   --danger-bg: #fdecea;
   --success-text: #1e9e5a;
   --dot-none: #b8c0cc;     /* 状況が未設定の人の丸 */
+  /* 締切の残り時間の文字（残り3時間を切ったらオレンジ、1時間を切ったら赤）。
+     サイドバーの灰色の背景でも 4.5 以上になる濃さ（--danger の #e74c3c は 3.5 しかないので別にした） */
+  --soon-text: #a85a00;
+  --urgent-text: #c0392b;
 
   --shadow: 0 8px 24px rgba(0, 0, 0, 0.08);        /* カードの影 */
   --shadow-strong: 0 8px 24px rgba(0, 0, 0, 0.15); /* ダイアログの影 */
@@ -61,6 +65,8 @@
   --danger-bg: #3b2222;
   --success-text: #4cc38a;
   --dot-none: #5a6472;
+  --soon-text: #f0a94a;
+  --urgent-text: #ff7b6e;
 
   --shadow: 0 8px 24px rgba(0, 0, 0, 0.4); /* 暗い背景では、影を濃くしないと見えない */
   --shadow-strong: 0 8px 24px rgba(0, 0, 0, 0.5);
