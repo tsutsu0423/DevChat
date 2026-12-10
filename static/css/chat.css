@@ -42,6 +42,11 @@ body {
   display: none;
 }
 
+/* 左の列（自分の状況とメンバー）は、幅 1200px 以上でだけ出す（ファイルの最後の @media） */
+.people-column {
+  display: none;
+}
+
 header {
   display: flex;
   align-items: center;
@@ -1042,5 +1047,20 @@ form#composer {
   /* 横に広い画面で吹き出しが長く伸びると読みにくいので、640px で止める */
   .message {
     max-width: min(78%, 640px);
+  }
+}
+
+/* ---- 幅 1200px 以上：左に「自分の状況とメンバー」の列を足して3列にする ----
+   中身の移動は chat.html の placePeople が行う（1200 という値は、そこの wideQuery と同じにする）。
+   1200px 未満で3列にすると、チャットの列が 600px ほどになり窮屈なので、2列のままにしている */
+@media (min-width: 1200px) {
+  .people-column {
+    display: flex;
+    flex-direction: column;
+    flex-shrink: 0; /* チャットの列に押されて細くならないようにする */
+    width: 240px;
+    border-right: 1px solid var(--border);
+    background: var(--bg);
+    overflow-y: auto; /* メンバーが多いときは、この列の中でスクロールする */
   }
 }
