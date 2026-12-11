@@ -7,7 +7,7 @@
     <!-- ?v= は版の番号。番号を変えると、ブラウザは「別のファイル」とみなして必ず読み直す
          （以前の版の CSS を覚えているブラウザでも、新しい CSS が使われるようにするため） -->
     <link rel="stylesheet" href="/static/css/base.css?v=8" />
-    <link rel="stylesheet" href="/static/css/chat.css?v=18" />
+    <link rel="stylesheet" href="/static/css/chat.css?v=20" />
     <!-- ライトとダークを決める。画面が描かれる前に色を決めたいので、body ではなく head で読む -->
     <script src="/static/js/theme.js?v=1"></script>
   </head>
@@ -111,7 +111,11 @@
           <div class="sidebar-panel" id="panel-github" role="tabpanel" aria-labelledby="tab-github" hidden>
             <section class="sidebar-section">
               <h2 class="sidebar-heading">GitHub</h2>
-              <p class="sidebar-placeholder">GitHub 連携は準備中です。push、プルリクエスト、CI の結果がここに新しい順に並びます。</p>
+              <!-- 連携の設定（URL と合言葉）は作成者だけが見られる（サーバーでも必ず確かめている） -->
+              {{if .IsOwner}}<button type="button" id="github-settings-btn" class="sidebar-btn github-settings-btn">GitHub 連携の設定</button>{{end}}
+              <!-- push、PR、CI の結果を新しい順に並べる。中身は JavaScript の renderGitHub が作る -->
+              <ul id="github-list" class="github-list"></ul>
+              <p id="github-empty" class="sidebar-placeholder">{{if .IsOwner}}上のボタンから GitHub のリポジトリと連携すると、push、プルリクエスト、CI の結果がここに新しい順に並びます。{{else}}作成者が GitHub のリポジトリと連携すると、push、プルリクエスト、CI の結果がここに新しい順に並びます。{{end}}</p>
             </section>
           </div>
         </aside>
@@ -153,6 +157,48 @@
       </div>
       <div class="blocker-board"></div>
     </dialog>
+
+    <!-- GitHub 連携の設定のダイアログ（作成者だけ）。中身の出し分け（未連携か、連携済みか）は JavaScript が行う -->
+    {{if .IsOwner}}
+    <dialog id="github-dialog" aria-labelledby="github-title">
+      <div class="dialog-head">
+        <h2 id="github-title">GitHub 連携</h2>
+        <button type="button" id="github-close" class="dialog-close" aria-label="閉じる">×</button>
+      </div>
+
+      <!-- まだ連携していないとき -->
+      <div id="github-off">
+        <p class="github-note">GitHub のリポジトリと連携すると、push、プルリクエスト、CI（GitHub Actions）の結果がこの部屋に届きます。プルリクエストの作成とマージ、CI の失敗は、チャットにもお知らせします。</p>
+        <button type="button" id="github-connect" class="status-save">連携用の URL を作る</button>
+      </div>
+
+      <!-- 連携したあと：GitHub のリポジトリの設定に貼る手順 -->
+      <div id="github-on" hidden>
+        <ol class="github-steps">
+          <li>GitHub のリポジトリで <b>Settings</b> → <b>Webhooks</b> → <b>Add webhook</b> を開く</li>
+          <li><b>Payload URL</b> に次の URL を貼る
+            <div class="copy-row">
+              <input type="text" id="github-url" readonly />
+              <button type="button" class="copy-btn" data-copy="github-url">コピー</button>
+            </div>
+          </li>
+          <li><b>Content type</b> は <code>application/json</code> を選ぶ</li>
+          <li><b>Secret</b> に次の合言葉を貼る（ほかの人には教えないでください）
+            <div class="copy-row">
+              <input type="text" id="github-secret" readonly />
+              <button type="button" class="copy-btn" data-copy="github-secret">コピー</button>
+            </div>
+          </li>
+          <li><b>Let me select individual events</b> を選び、<b>Pushes</b>、<b>Pull requests</b>、<b>Workflow runs</b> にチェックを入れる</li>
+          <li><b>Add webhook</b> を押す。チャットに「GitHub：〇〇 と連携しました」と出れば完了です</li>
+        </ol>
+        <p class="github-note">フロントエンドとバックエンドなど、複数のリポジトリに同じ URL と合言葉を設定できます。</p>
+        <button type="button" id="github-disconnect" class="deadline-clear">連携を解除する</button>
+      </div>
+
+      <p id="github-error" class="members-error" role="status"></p>
+    </dialog>
+    {{end}}
 
     <!-- 締切を設定するダイアログ（作成者だけ） -->
     {{if .IsOwner}}
@@ -687,6 +733,20 @@
           // 詰まりが1件増えた、または変わった（「見ます」、解決など）
           blockers[data.blocker.id] = data.blocker;
           renderBoards();
+
+        } else if (data.type === "githubEvents") {
+          // GitHub の通知の一覧（入室したとき、つなぎ直したとき）。新しい順。今の表示と入れ替える
+          githubEvents = data.githubEvents || [];
+          renderGitHub();
+
+        } else if (data.type === "githubEvent") {
+          // GitHub の通知が1件届いた。一番上に足す（同じものが二重に届いても1件にする）
+          githubEvents = githubEvents.filter(function (e) {
+            return e.id !== data.githubEvent.id;
+          });
+          githubEvents.unshift(data.githubEvent);
+          githubEvents = githubEvents.slice(0, GITHUB_EVENTS_SHOWN);
+          renderGitHub();
 
         } else if (data.type === "deadline") {
           // 締切（入室したとき、つなぎ直したとき、作成者が変えたとき）。空なら未設定
@@ -1269,6 +1329,263 @@
       }
       placePeople();
       wideQuery.addEventListener("change", placePeople); // ブラウザの幅を変えたときにも置き直す
+
+      // ---- GitHub 連携 ----
+      // 通知はサーバーから type:"githubEvents"（入室したときの一覧）と type:"githubEvent"（1件）で届く。
+      // 一覧は PC のサイドバーの「GitHub」タブにだけ出す（狭い画面では、チャットのお知らせで見る）
+      var GITHUB_EVENTS_SHOWN = 30; // github.go の githubEventsShown と同じ値にする
+      var githubEvents = []; // 新しい順
+      var githubList = document.getElementById("github-list");
+      var githubEmpty = document.getElementById("github-empty");
+
+      // 通知の種類と状態ごとの、ラベルの文字と色の印（色は chat.css の .gh-badge[data-tone=...]）
+      function githubBadge(e) {
+        if (e.kind === "push") return { text: "push", tone: "neutral" };
+        if (e.kind === "pr") {
+          var prLabels = { opened: "PR 作成", merged: "PR マージ", closed: "PR 閉じた", reopened: "PR 再開" };
+          var prTones = { opened: "info", merged: "merged", closed: "muted", reopened: "info" };
+          return { text: prLabels[e.state] || "PR", tone: prTones[e.state] || "neutral" };
+        }
+        if (e.kind === "ci") {
+          if (e.state === "success") return { text: "CI 成功", tone: "success" };
+          if (e.state === "failure" || e.state === "timed_out") return { text: "CI 失敗", tone: "danger" };
+          return { text: "CI " + e.state, tone: "muted" }; // cancelled（取り消し）など
+        }
+        return { text: e.kind, tone: "neutral" };
+      }
+
+      // 「12/11 14:03」の形（一覧は日付をまたぐので、日付も付ける）
+      function formatShortDateTime(iso) {
+        var d = new Date(iso);
+        if (isNaN(d.getTime())) return "";
+        return (d.getMonth() + 1) + "/" + d.getDate() + " " + pad(d.getHours()) + ":" + pad(d.getMinutes());
+      }
+
+      // 行を開いたときの詳しい内容。一度読んだものは覚えておき、2回目からはサーバーに聞かない
+      // （キーは通知の ID。値は詳しい内容。詳しい内容がない通知は null）
+      var githubDetails = {};
+      // 開いている行の ID。新しい通知が届いて一覧を描き直しても、開いたままにするために覚えておく
+      var githubOpen = {};
+
+      // 要素を作って文字を入れる小さな手伝い（innerText なので、< などがあってもタグとして動かない）
+      function el(tag, className, text) {
+        var e = document.createElement(tag);
+        if (className) e.className = className;
+        if (text !== undefined) e.innerText = text;
+        return e;
+      }
+
+      // 新しいタブで開くリンクを作る。
+      // rel="noopener noreferrer"：開いた先のページから、この画面を操作されないようにする
+      function externalLink(url, text, className) {
+        var a = el("a", className, text);
+        a.href = url;
+        a.target = "_blank";
+        a.rel = "noopener noreferrer";
+        return a;
+      }
+
+      // 秒を「2分30秒」の形にする
+      function formatSeconds(sec) {
+        if (sec < 60) return sec + "秒";
+        return Math.floor(sec / 60) + "分" + (sec % 60 ? (sec % 60) + "秒" : "");
+      }
+
+      var FILE_MARKS = { added: "+", modified: "~", removed: "−" }; // ファイルの前に付ける印
+      var FILE_LABELS = { added: "追加", modified: "変更", removed: "削除" };
+
+      // 詳しい内容を box の中に描く
+      function renderGitHubDetail(box, e, d) {
+        box.innerHTML = "";
+        if (!d) {
+          box.appendChild(el("p", "github-detail-note", "詳しい内容はありません（この機能を入れる前に届いた通知です）"));
+        } else if (e.kind === "push") {
+          (d.commits || []).forEach(function (c) {
+            var commit = el("div", "gh-commit");
+            var head = el("div", "gh-commit-head");
+            head.appendChild(c.url ? externalLink(c.url, c.sha, "gh-sha") : el("span", "gh-sha", c.sha));
+            if (c.author) head.appendChild(el("span", "gh-commit-author", c.author));
+            commit.appendChild(head);
+            commit.appendChild(el("div", "gh-commit-message", c.message)); // 改行もそのまま出す（CSS の pre-wrap）
+
+            if (c.files && c.files.length) {
+              var files = el("ul", "gh-files");
+              c.files.forEach(function (f) {
+                var li = el("li", "gh-file");
+                li.dataset.status = f.status; // 色は chat.css の .gh-file[data-status=...]
+                li.title = FILE_LABELS[f.status] + "：" + f.path;
+                li.appendChild(el("span", "gh-file-mark", FILE_MARKS[f.status] || "·"));
+                li.appendChild(el("span", "gh-file-path", f.path));
+                files.appendChild(li);
+              });
+              if (c.moreFiles) files.appendChild(el("li", "gh-more", "ほか " + c.moreFiles + " ファイル"));
+              commit.appendChild(files);
+            }
+            box.appendChild(commit);
+          });
+          if (d.moreCommits) box.appendChild(el("p", "gh-more", "ほか " + d.moreCommits + " 件のコミット"));
+        } else if (e.kind === "pr") {
+          box.appendChild(el("p", "gh-detail-line", (d.base || "?") + " ← " + (e.branch || "?")));
+          var stats = el("p", "gh-detail-line");
+          stats.appendChild(el("span", "gh-add", "+" + (d.additions || 0)));
+          stats.appendChild(document.createTextNode(" "));
+          stats.appendChild(el("span", "gh-del", "−" + (d.deletions || 0)));
+          stats.appendChild(document.createTextNode(" · " + (d.changedFiles || 0) + " ファイル · " + (d.commitCount || 0) + " コミット"));
+          box.appendChild(stats);
+          box.appendChild(el("div", "gh-body", d.body || "（説明はありません）"));
+        } else if (e.kind === "ci") {
+          var lines = [];
+          if (d.runNumber) lines.push("実行 #" + d.runNumber + (d.event ? "（きっかけ：" + d.event + "）" : ""));
+          if (d.durationSec) lines.push("かかった時間：" + formatSeconds(d.durationSec));
+          if (d.headSha || d.headCommit) lines.push("コミット：" + [d.headSha, d.headCommit].filter(Boolean).join(" "));
+          lines.forEach(function (text) {
+            box.appendChild(el("p", "gh-detail-line", text));
+          });
+        }
+        if (e.url) box.appendChild(externalLink(e.url, "GitHub で開く ↗", "gh-open"));
+      }
+
+      // 行を開いたとき：覚えていればすぐ描き、なければサーバーから読む
+      function loadGitHubDetail(box, e) {
+        if (e.id in githubDetails) {
+          renderGitHubDetail(box, e, githubDetails[e.id]);
+          return;
+        }
+        box.innerHTML = "";
+        box.appendChild(el("p", "github-detail-note", "読み込み中…"));
+        fetch(window.location.pathname + "/github/events/" + e.id)
+          .then(function (res) {
+            if (!res.ok) throw new Error();
+            return res.json();
+          })
+          .then(function (data) {
+            githubDetails[e.id] = data.detail;
+            renderGitHubDetail(box, e, data.detail);
+          })
+          .catch(function () {
+            box.innerHTML = "";
+            box.appendChild(el("p", "github-detail-note", "読み込めませんでした。閉じて開き直してください"));
+          });
+      }
+
+      function renderGitHub() {
+        githubList.innerHTML = "";
+        githubEmpty.hidden = githubEvents.length > 0;
+        githubEvents.forEach(function (e) {
+          var li = el("li", "github-item");
+
+          // <details> と <summary>：summary を押すと、残りの中身が開いたり閉じたりする（ブラウザに最初からある部品）
+          var details = el("details", "github-details");
+          var summary = el("summary", "github-summary");
+
+          var head = el("div", "github-head");
+          var b = githubBadge(e);
+          var badge = el("span", "gh-badge", b.text + (e.number ? " #" + e.number : ""));
+          badge.dataset.tone = b.tone;
+          head.appendChild(badge);
+          var title = el("span", "github-title", e.title || (e.kind === "push" ? "（メッセージなし）" : ""));
+          title.title = e.title || "";
+          head.appendChild(title);
+          summary.appendChild(head);
+
+          // 「o/r · main · tsutsu · 3件のコミット · 12/11 14:03」
+          var parts = [e.repo];
+          if (e.branch) parts.push(e.branch);
+          if (e.actor) parts.push(e.actor);
+          if (e.kind === "push" && e.count) parts.push(e.count + "件のコミット");
+          parts.push(formatShortDateTime(e.createdAt));
+          summary.appendChild(el("div", "github-meta", parts.join(" · ")));
+          details.appendChild(summary);
+
+          var box = el("div", "github-detail");
+          details.appendChild(box);
+
+          // 開いた・閉じたを覚えておき、開いたら詳しい内容を出す
+          details.addEventListener("toggle", function () {
+            if (details.open) {
+              githubOpen[e.id] = true;
+              loadGitHubDetail(box, e);
+            } else {
+              delete githubOpen[e.id];
+            }
+          });
+          // 描き直す前に開いていた行は、開いた状態で作る（toggle が起きて、中身も描かれる）
+          if (githubOpen[e.id]) details.open = true;
+
+          li.appendChild(details);
+          githubList.appendChild(li);
+        });
+      }
+      renderGitHub();
+
+      // 連携の設定のダイアログ（作成者だけ。作成者でなければ HTML にないので何もしない）
+      var githubDialog = document.getElementById("github-dialog");
+      if (githubDialog) {
+        var githubURL = window.location.pathname + "/github"; // /rooms/3/github
+        var githubError = document.getElementById("github-error");
+
+        // サーバーの返事（{connected, token, secret}）に合わせて、ダイアログの中身を出し分ける
+        function showGitHubSettings(s) {
+          document.getElementById("github-off").hidden = s.connected;
+          document.getElementById("github-on").hidden = !s.connected;
+          if (s.connected) {
+            // URL は、今開いているサイトのアドレス（https://devchat.ch1w4.com など）から作る
+            document.getElementById("github-url").value = window.location.origin + "/webhooks/github/" + s.token;
+            document.getElementById("github-secret").value = s.secret;
+          }
+        }
+
+        // fetch して JSON を受け取る。失敗したらダイアログに理由を出す
+        function githubRequest(method) {
+          githubError.innerText = "";
+          return fetch(githubURL, { method: method })
+            .then(function (res) {
+              return res.json().then(function (data) {
+                if (!res.ok) throw new Error(data.error || "うまくいきませんでした");
+                return data;
+              });
+            })
+            .then(showGitHubSettings)
+            .catch(function (err) {
+              githubError.innerText = err.message || "通信に失敗しました";
+            });
+        }
+
+        document.getElementById("github-settings-btn").addEventListener("click", function () {
+          githubRequest("GET");
+          githubDialog.showModal();
+        });
+        document.getElementById("github-close").addEventListener("click", function () {
+          githubDialog.close();
+        });
+        document.getElementById("github-connect").addEventListener("click", function () {
+          githubRequest("POST");
+        });
+        document.getElementById("github-disconnect").addEventListener("click", function () {
+          if (confirm("GitHub との連携を解除しますか？GitHub から通知が届かなくなります（これまでの一覧は残ります）。")) {
+            githubRequest("DELETE");
+          }
+        });
+
+        // 「コピー」ボタン：data-copy に書いた id の入力欄の中身を、クリップボードに入れる
+        githubDialog.querySelectorAll(".copy-btn").forEach(function (btn) {
+          btn.addEventListener("click", function () {
+            var input = document.getElementById(btn.dataset.copy);
+            navigator.clipboard.writeText(input.value).then(
+              function () {
+                btn.innerText = "コピーしました";
+                setTimeout(function () {
+                  btn.innerText = "コピー";
+                }, 1500);
+              },
+              function () {
+                // クリップボードが使えないとき（http の画面など）は、選んだ状態にして手でコピーしてもらう
+                input.select();
+              }
+            );
+          });
+        });
+      }
 
       // ---- 締切カウントダウン ----
       // 締切はサーバーから type:"deadline" で届く（RFC 3339 の UTC。空なら未設定）。
