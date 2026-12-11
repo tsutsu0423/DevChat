@@ -10,8 +10,9 @@
   - `chat.go`：main 関数とルーティング。ポートは 4001
   - `hub.go`：部屋ごとの Hub。clients マップは Hub の goroutine だけが触り、他はチャネルで依頼する設計
   - `auth.go`：登録、ログイン、ログアウト、認証ミドルウェア
-  - `models.go`：DB モデル。init() で DB に接続して AutoMigrate する
-  - `templates/`、`static/css/`：画面
+  - `models.go`：DB モデル。`initDB()`（main の最初で呼ぶ）で DB に接続して AutoMigrate する。以前は init() だったが、go test が DB なしで動くよう変えた
+  - `blockers.go`（詰まりボード）、`deadline.go`（締切）、`github.go`（GitHub 連携）、`github_test.go`（テスト。`go test ./...`）
+  - `templates/`、`static/css/`、`static/js/`：画面
 - 環境変数（`.env`。Git 管理外）：`DSN`、`session_secret`、`POSTGRES_USER`、`POSTGRES_PASSWORD`、`POSTGRES_DB`
 
 ## 決まった方向性
@@ -23,7 +24,7 @@
   2. 詰まり（ブロッカー）ボード（未解決一覧に残り、解決したら閉じる）
   3. 締切カウントダウン（フェーズ表示は、手で切り替えても更新されず古い表示が残るので、2026-12-10 にやめると本人が決めた）
   4. 戻ったら要約（不在中の会話を Amazon Bedrock で要約）
-- **GitHub 連携は採用**：Webhook（`/webhooks/github` など）で push、PR、CI を部屋に流して一覧表示する
+- **GitHub 連携は採用（2026-12-11 実装。「4. 核の機能」を参照）**：Webhook で push、PR、CI を部屋に流して一覧表示する
   - `X-Hub-Signature-256` で署名を検証する
   - GitHub は10秒ほどしか待たないので、すぐ 200 を返す
   - DB 保存は Hub の外で行う
@@ -52,7 +53,7 @@
 
 ## 進捗（2026-12-08 時点）
 
-- 本番は部屋一覧の読み直しの改善（2026-12-11）まで反映済み（履歴のページ分け、招待制、部屋名の重複許可、メンバーを外す・抜ける、自動再接続、在室一覧、状況ステータス、自動の離席中、名前の色、PC のレイアウト、詰まりボード、ダークモード、全画面の CSS の版の番号、3列のレイアウト、締切カウントダウン、Cookie の Secure の切り替え、削除した部屋の後始末、プロジェクト名の上限、状況を在室中だけに出す変更、時刻の表示と日付の区切り線、詰まりが複数あるときの状況の修正、部屋一覧の読み直しの改善を含む）。`git log -1` で、本番の `/opt/apps/gochat` と手元が同じか確かめられる
+- 本番は GitHub 連携（2026-12-11）まで反映済み（履歴のページ分け、招待制、部屋名の重複許可、メンバーを外す・抜ける、自動再接続、在室一覧、状況ステータス、自動の離席中、名前の色、PC のレイアウト、詰まりボード、ダークモード、全画面の CSS の版の番号、3列のレイアウト、締切カウントダウン、Cookie の Secure の切り替え、削除した部屋の後始末、プロジェクト名の上限、状況を在室中だけに出す変更、時刻の表示と日付の区切り線、詰まりが複数あるときの状況の修正、部屋一覧の読み直しの改善、GitHub 連携を含む）。`git log -1` で、本番の `/opt/apps/gochat` と手元が同じか確かめられる
 - PC によっては SSH の別名 `gochat-server` がない。本番へは `ssh tsutsu@<Tailscale 経由のアドレス>` で直接つなぐ（アドレスは公開リポジトリに書かない）
 - 本番の接続先 URL はまだ古い `https://github.com/tsutsu0423/GoChat`（転送で動いている）
 - PC の再起動後などに Tailscale が "NoState" のままのときは、`tailscale-ipn.exe`（タスクバーのアプリ）を起動すると接続される
@@ -92,7 +93,7 @@
 - **チャット画面（完了）**：タイトルは「プロジェクト名 | DevChat」、見出しにプロジェクト名を表示し、長い名前は「…」で省略
 - **ログイン、登録、ログアウト画面（完了）**：`base.css` と `auth.css` でデザインをそろえた。エラーはフォームの上に出し、入力内容を残す。ログイン失敗は「ユーザー名またはパスワードが違います」に統一。ユーザー名3〜20文字、パスワード8文字以上（72バイトまで）、確認欄あり。登録後は自動ログイン。ログアウトはヘッダーのボタンから POST（`logout.html` は削除）
 - **入力欄（完了）**：`textarea` にして Enter で送信、Shift+Enter で改行（日本語変換中の Enter では送らない）。約10行（211px）まで伸び、それ以上は中でスクロール。`chat.html` の `COMPOSER_MAX_HEIGHT` と `chat.css` の `max-height` を同じ値にする
-- **静的ファイルのキャッシュ**：`/static` に `Cache-Control: no-cache` を付けた。全画面の CSS と JS に `?v=` を付けている（2026-12-10 時点で `base.css?v=8`、`chat.css?v=18`、`home.css?v=5`、`auth.css?v=2`、`theme.js?v=1`）
+- **静的ファイルのキャッシュ**：`/static` に `Cache-Control: no-cache` を付けた。全画面の CSS と JS に `?v=` を付けている（2026-12-11 時点で `base.css?v=8`、`chat.css?v=20`、`home.css?v=5`、`auth.css?v=2`、`theme.js?v=1`）
   - **本番では Cloudflare が `/static` を約1日覚えている**（アプリの `no-cache` が `max-age=78966` に書き換えられ、`cf-cache-status: HIT` で古い版が返る）。CSS や JS を変えたら、そのファイルを読んでいる**全部の画面**で番号を上げる。上げ忘れると、その画面だけ古い見た目になる（2026-12-08、番号なしで読んでいたプロジェクト一覧とログイン画面がダークにならなかった）
   - 確かめ方：`curl -sI https://devchat.ch1w4.com/static/css/base.css?v=8` の `cf-cache-status` と、中身に新しい変更があるか
   - **新しい番号の URL は、本番への反映が終わってから開く**。反映前に開くと、Cloudflare が古い中身をその番号で覚えてしまい、また番号を上げることになる（2026-12-10、`home.css?v=3` で起きて `v=4` に上げた）
@@ -147,6 +148,14 @@
   - 詰まりが複数あるとき（2026-12-11 修正）：1件を解決または削除したら、`blockers.go` の `syncStuckStatus` が状況を残りに合わせる。未解決がなければ「作業中」、残っていれば「詰まり中」のまま一行を残っている詰まり（一番新しいもの）の題名にする（どちらも `onlyIf:"stuck"`、時間は引き継ぐ）。以前は一行が解決済みの題名のまま残り、解決しても変わらないように見えた
 - **締切カウントダウン（2026-12-10 実装）**：「期間限定の作業部屋」を画面で見せる機能として、小さく作った（フェーズはなし）。`rooms.deadline`（NULL なら未設定）に保存する。設定と削除は `deadline.go` の `POST /rooms/:id/deadline`（作成者だけ、フォームの `deadline` に RFC 3339。空なら削除。過去と1年より先は 400）。保存したら `SendSystem` でチャットにお知らせ（日時は日本時間 `noticeZone`。distroless にはタイムゾーンの情報がないので `time.FixedZone` で作る）、`Hub.Publish(deadlineMessage)` で全員に `type:"deadline"`。入室時は Hub の register で詰まりボードと一緒に送る（取りこぼしなし）。残り時間はブラウザの時計で数え、1分ごとの描き直しで進める（`chat.html` の `renderDeadline`）。残り3時間未満はオレンジ（`--soon-text`）、1時間未満は赤（`--urgent-text`）。画面は右の列の一番上と、900px 未満ではチャットの上の帯 `#deadline-bar`（締切がなければ作成者にだけ「締切を設定」）。入力は `datetime-local` で、`toISOString()` で UTC に直して送る
   - 今後の発展の候補：締切を過ぎたら部屋を読むだけにする、終了後の振り返りレポート、締切が近いことのお知らせ
+- **GitHub 連携（2026-12-11 実装）**：`github.go`。本人が決めた仕様：流すのは push、PR（作成、マージ、閉じた、再開）、CI（`workflow_run` の completed）。チャットのお知らせは PR の作成とマージ、CI の失敗、連携直後の ping だけ（push と CI 成功は多いのでタブの一覧だけ）。一覧は PC のサイドバーの「GitHub」タブだけで、狭い画面ではチャットのお知らせで見る。行を押すと `<details>` で開き、詳しい内容（push はコミットとファイル、PR は説明・ブランチ・変更量、CI は実行番号・きっかけ・時間）を出す
+  - 設定：作成者が「GitHub 連携の設定」から `POST /rooms/:id/github` で、部屋ごとの `webhook_token`（URL 用、16バイト）と `webhook_secret`（32バイト）を作る。GitHub のリポジトリの Settings → Webhooks に、URL（`/webhooks/github/<token>`）、Content type `application/json`、Secret、イベント（Pushes、Pull requests、Workflow runs）を設定する。複数のリポジトリに同じ URL を設定できる。解除は `DELETE`（token と secret を消す。一覧は残す）
+  - 受け取り：`POST /webhooks/github/:token`（認証の外）。token で部屋を探し、本文は 5MB まで、`X-Hub-Signature-256` を `hmac.Equal` で確かめ、`githubQueue`（バッファ 100）に入れてすぐ 202。いっぱいなら 503。form 形式（payload=）でも受け付ける
+  - 処理：`githubWorker`（main で1つ起動。届いた順を保つため1つ）が `parseGitHubEvent` で読み、`github_events` に `ON CONFLICT DO NOTHING`（`delivery_id` が一意。送り直しで二重にしない）で保存し、`Hub.Publish`（`githubEvent`）と `SendSystem`（ユーザー ID 0）。入室時は Hub の register で新しい30件（`githubEvents`）を送る
+  - 詳しい内容は `github_events.detail`（JSON）に保存し、一覧には含めない。行を開いたときに `GET /rooms/:id/github/events/:eid` で読み、ブラウザで覚える。上限はコミット20、ファイル30（1コミット）、メッセージ1000文字、PR の説明3000文字。PR の説明の Markdown は整形しない
+  - 表の名前は `TableName()` で `github_events` にしている（GORM の既定だと `git_hub_events` になる）
+  - テスト：`github_test.go`（署名の検証、form 形式、push・PR・CI・ping の読み取り、詳しい内容と上限）。DB なしで動く
+  - ローカルでの確かめ方：GitHub から localhost には届かないので、同じ形の JSON を作り、`openssl dgst -sha256 -hmac <secret>` で署名して curl で送る。Windows の Git Bash の curl に日本語を引数で渡すと文字コードが変わり署名が合わないので、本文はファイルにして `--data-binary @file` で送る
 - 戻ったら要約（「決まった方向性」を参照。Amazon Bedrock を使うので、作る前に月額の目安を見積もる）
 - 開発向けのチャット機能：コードブロック（```）の表示、URL のリンク化、メッセージの編集
 - 余力があれば：`@名前` のメンション、部屋一覧の未読数
