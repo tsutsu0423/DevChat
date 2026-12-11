@@ -29,6 +29,41 @@ type Room struct {
 	// 締切（ハッカソンの提出時刻など）。未設定なら nil（DB では NULL）。
 	// ポインタにするのは「未設定」と「0001年1月1日」を区別するため（time.Time のゼロ値は日時として有効なので）
 	Deadline *time.Time
+
+	// GitHub 連携（github.go）。作成者が「連携する」を押したときに作る。空なら未連携。
+	// WebhookToken：Webhook の URL（/webhooks/github/<token>）に入れる、推測されない文字列。どの部屋への通知かを表す。
+	// WebhookSecret：GitHub と DevChat だけが知る合言葉。届いた通知の署名を確かめるのに使う
+	// （署名を計算するには元の文字列が要るので、パスワードと違ってハッシュにはできない）
+	WebhookToken  *string `gorm:"uniqueIndex"` // ポインタ：未連携の部屋は NULL にして、一意の制約に引っかからないようにする
+	WebhookSecret string
+}
+
+// GitHubEvent は、GitHub から届いた通知（push、プルリクエスト、CI の結果）1件
+type GitHubEvent struct {
+	ID     uint   `gorm:"primaryKey"`
+	RoomID uint   `gorm:"index;not null"`
+	// DeliveryID：GitHub が通知ごとに付ける ID（X-GitHub-Delivery）。GitHub の画面から同じ通知を
+	// 送り直したときに、二重に保存しないよう一意にする
+	DeliveryID string `gorm:"uniqueIndex;not null"`
+	Kind       string `gorm:"not null"` // "push"、"pr"、"ci"
+	State      string // push は空。PR は "opened" / "merged" / "closed" / "reopened"。CI は "success" / "failure" など
+	Repo       string // "owner/name"
+	Branch     string
+	Actor      string // 操作した人の GitHub のユーザー名
+	Title      string // コミットの一行目、PR の題名、ワークフローの名前
+	Number     int    // PR の番号（push と CI は 0）
+	Count      int    // push のコミット数（ほかは 0）
+	URL        string // GitHub の該当ページ
+	// Detail：行を開いたときに出す詳しい内容（github.go の GitHubDetail を JSON にした文字列）。
+	// push はコミットやファイルが多いと大きくなるので、一覧には含めず、開いたときにだけ読む
+	Detail    string
+	CreatedAt time.Time
+}
+
+// TableName は、表の名前を決める（GORM はこの関数があればその名前を使う）。
+// 何もしないと、GORM は大文字の区切りごとに _ を入れて "git_hub_events" にしてしまうので、わかりやすい名前にする
+func (GitHubEvent) TableName() string {
+	return "github_events"
 }
 
 // RoomMember は「誰がどの部屋のメンバーか」を表す（1行 = 1人の1部屋分）。
@@ -74,7 +109,10 @@ type Blocker struct {
 	UpdatedAt  time.Time
 }
 
-func init() {
+// initDB は DB に接続して、表を作ったり直したりする（main の最初で呼ぶ）。
+// 以前は init()（プログラムの開始時に必ず自動で動く関数）だったが、それだと go test でも DB につなごうとして、
+// DB がない環境ではテストが動かない。署名の検証など DB の要らないテストのために、普通の関数にした
+func initDB() {
 	godotenv.Load() // .envファイルを読み込む
 
 	dsn := os.Getenv("DSN") // .envに書いたDB接続情報を取得
@@ -85,7 +123,7 @@ func init() {
 	}
 
 	// structの定義に合わせてDBテーブルを自動作成・更新
-	db.AutoMigrate(&User{}, &Room{}, &ChatMessage{}, &RoomMember{}, &Blocker{})
+	db.AutoMigrate(&User{}, &Room{}, &ChatMessage{}, &RoomMember{}, &Blocker{}, &GitHubEvent{})
 
 	// 以前は部屋名を重複禁止にしていた。上の struct から unique を外しても、
 	// AutoMigrate は DB に残っている制約を消すとは限らないので、ここで消す。
