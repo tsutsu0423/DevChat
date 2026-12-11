@@ -598,9 +598,10 @@ form#composer {
   background: #8e7cc3; /* 仮眠中：紫 */
 }
 
-/* 自分の状況を変えるダイアログと、締切のダイアログ（大きさや角の丸みはメンバーのダイアログと同じ） */
+/* 自分の状況を変えるダイアログ、締切と GitHub 連携のダイアログ（大きさや角の丸みはメンバーのダイアログと同じ） */
 #status-dialog,
-#deadline-dialog {
+#deadline-dialog,
+#github-dialog {
   width: min(360px, calc(100% - 32px));
   padding: 18px 20px;
   border: none;
@@ -609,8 +610,16 @@ form#composer {
   color: var(--text);
 }
 
+/* GitHub 連携の手順は長いので、少し広くして、入りきらなければ中でスクロールする */
+#github-dialog {
+  width: min(440px, calc(100% - 32px));
+  max-height: 85vh;
+  overflow-y: auto;
+}
+
 #status-dialog::backdrop,
-#deadline-dialog::backdrop {
+#deadline-dialog::backdrop,
+#github-dialog::backdrop {
   background: var(--backdrop);
 }
 
@@ -838,6 +847,279 @@ form#composer {
 
 .deadline-clear:hover {
   border-color: var(--danger);
+}
+
+/* ---- GitHub 連携 ---- */
+.github-settings-btn {
+  margin-bottom: 10px;
+}
+
+.github-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.github-item {
+  padding: 8px 0;
+  border-bottom: 1px solid var(--border);
+  font-size: 13px;
+}
+
+.github-item:last-child {
+  border-bottom: none;
+}
+
+/* 1行目：ラベルと題名 */
+.github-head {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  min-width: 0;
+}
+
+/* 「PR マージ #12」などのラベル。色は種類と状態で変える（data-tone は chat.html の githubBadge が付ける） */
+.gh-badge {
+  flex-shrink: 0;
+  padding: 0 6px;
+  border: 1px solid currentColor; /* 枠も文字と同じ色にする */
+  border-radius: 8px;
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1.6;
+  white-space: nowrap;
+}
+
+.gh-badge[data-tone="neutral"] { color: var(--text); }
+.gh-badge[data-tone="info"]    { color: var(--accent-text); }  /* PR 作成・再開：青 */
+.gh-badge[data-tone="merged"]  { color: var(--name-2); }       /* PR マージ：紫（GitHub と同じ色の意味） */
+.gh-badge[data-tone="success"] { color: var(--success-text); } /* CI 成功：緑 */
+.gh-badge[data-tone="danger"]  { color: var(--urgent-text); }  /* CI 失敗：赤 */
+.gh-badge[data-tone="muted"]   { color: var(--muted); }        /* PR 閉じた、CI 取り消し */
+
+/* 題名は1行に収め、入りきらなければ「…」（全体はマウスを乗せると見える） */
+.github-title {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text);
+  text-decoration: none;
+}
+
+/* 行の見出し（summary）。押すと下に詳しい内容が開く */
+.github-summary {
+  position: relative;
+  padding-right: 16px; /* 右端の開閉の印（▸）の場所 */
+  list-style: none;    /* ブラウザが付ける三角の印を消し、右端に自分で付ける */
+  cursor: pointer;
+}
+
+.github-summary::-webkit-details-marker {
+  display: none; /* Safari などの古い三角の印も消す */
+}
+
+/* 開閉の印。開いたら下向きに回す */
+.github-summary::after {
+  content: "▸";
+  position: absolute;
+  top: 0;
+  right: 0;
+  color: var(--muted);
+  font-size: 11px;
+  transition: transform 0.15s;
+}
+
+.github-details[open] > .github-summary::after {
+  transform: rotate(90deg);
+}
+
+.github-summary:hover .github-title {
+  color: var(--accent-text);
+}
+
+/* ---- 開いたときの詳しい内容 ---- */
+.github-detail {
+  margin-top: 8px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: var(--card-bg);
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.github-detail-note {
+  margin: 0;
+  color: var(--muted);
+}
+
+.gh-detail-line {
+  margin: 0 0 4px;
+}
+
+/* push：コミット1件 */
+.gh-commit + .gh-commit {
+  margin-top: 8px;
+  padding-top: 8px;
+  border-top: 1px solid var(--border);
+}
+
+.gh-commit-head {
+  display: flex;
+  gap: 8px;
+  align-items: baseline;
+}
+
+/* コミットの短い ID（等幅の文字にして、桁をそろえる） */
+.gh-sha {
+  font-family: monospace;
+  color: var(--accent-text);
+}
+
+.gh-commit-author {
+  color: var(--muted);
+}
+
+.gh-commit-message {
+  margin-top: 2px;
+  white-space: pre-wrap;  /* コミットのメッセージの改行をそのまま出す */
+  word-break: break-word; /* 長い英単語や URL でも、横にはみ出さない */
+}
+
+/* 変わったファイルの一覧 */
+.gh-files {
+  margin: 4px 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+.gh-file {
+  display: flex;
+  gap: 6px;
+  font-family: monospace;
+  font-size: 11px;
+}
+
+.gh-file-mark {
+  flex-shrink: 0;
+  width: 10px;
+  font-weight: 600;
+}
+
+/* 長いパスは「…」で省略する（全体はマウスを乗せると見える） */
+.gh-file-path {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.gh-file[data-status="added"] .gh-file-mark    { color: var(--success-text); } /* 追加：緑 */
+.gh-file[data-status="modified"] .gh-file-mark { color: var(--soon-text); }    /* 変更：オレンジ */
+.gh-file[data-status="removed"] .gh-file-mark  { color: var(--urgent-text); }  /* 削除：赤 */
+
+.gh-more {
+  margin: 4px 0 0;
+  color: var(--muted);
+  font-size: 11px;
+}
+
+/* PR：追加と削除の行数 */
+.gh-add { color: var(--success-text); font-weight: 600; }
+.gh-del { color: var(--urgent-text); font-weight: 600; }
+
+/* PR の説明文。長いときは中でスクロールする */
+.gh-body {
+  max-height: 200px;
+  margin-top: 6px;
+  padding-top: 6px;
+  overflow-y: auto;
+  border-top: 1px solid var(--border);
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+/* 「GitHub で開く ↗」 */
+.gh-open {
+  display: inline-block;
+  margin-top: 8px;
+  color: var(--accent-text);
+  text-decoration: none;
+}
+
+.gh-open:hover {
+  text-decoration: underline;
+}
+
+/* 2行目：リポジトリ、ブランチ、人、時刻 */
+.github-meta {
+  margin-top: 2px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--muted);
+  font-size: 11px;
+}
+
+/* 設定のダイアログ */
+.github-note {
+  margin: 0 0 12px;
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.6;
+}
+
+.github-steps {
+  margin: 0 0 12px;
+  padding-left: 20px;
+  font-size: 13px;
+  line-height: 1.7;
+}
+
+.github-steps li {
+  margin-bottom: 6px;
+}
+
+.github-steps code {
+  padding: 0 4px;
+  border-radius: 4px;
+  background: var(--bubble-other);
+  font-size: 12px;
+}
+
+/* 読み取り専用の入力欄とコピーのボタンを横に並べる */
+.copy-row {
+  display: flex;
+  gap: 6px;
+  margin-top: 4px;
+}
+
+.copy-row input {
+  flex: 1;
+  min-width: 0;
+  padding: 6px 8px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--bg);
+  color: var(--text);
+  font-family: monospace;
+  font-size: 12px;
+}
+
+.copy-btn {
+  flex-shrink: 0;
+  padding: 0 10px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--card-bg);
+  color: var(--text);
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.copy-btn:hover {
+  border-color: var(--accent);
 }
 
 /* まだ作っていない機能の場所 */
