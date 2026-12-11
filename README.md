@@ -12,12 +12,16 @@ Go 製のリアルタイムチャットアプリケーションです。部屋�
 - 部屋ごとのリアルタイムチャット（WebSocket）
 - チャット履歴の保存と、入室時の履歴表示
 - 自分のメッセージの削除
-- PC（幅 900px 以上）では画面いっぱいに広げ、右のサイドバーに締切とフェーズ（準備中）、「チーム」タブ（自分の状況、メンバーと状況、詰まりボード（準備中））、「GitHub」タブ（準備中）を出す。狭い画面では1列で、在室の帯とメンバーのダイアログを使う
+- 画面の幅で3段階に切り替える：幅 1200px 以上は3列（左に自分の状況とメンバー、真ん中にチャット、右に締切と「詰まり」「GitHub」のタブ）、900〜1199px は2列（チャットと右のサイドバー。自分の状況とメンバーは「チーム」タブ）、それより狭い画面は1列（在室の帯とダイアログを使う）
+- ライトとダークの切り替え（初めは OS の設定に合わせ、選んだものはブラウザに覚える）
+- 時刻は「22:03」の形で出し、日付が変わるところに区切り線（「今日」「昨日」「12月8日(月)」）を入れる
 - 名前は人ごとの色（ユーザー ID から6色の中で決める。チャット、在室の帯、メンバー一覧で同じ色）
 - タイピングインジケーター
 - 在室一覧の表示（誰が今この部屋を開いているか。メンバー一覧にも在室の印を付ける）
-- 状況ステータス（作業中、詰まり中、休憩、仮眠中と、いまやっていることの一行。どのくらい続いているかも出す）。在室の帯の自分の名前を押して変える。部屋ごとに保存し、不在のあいだもメンバー一覧から見える
+- 状況ステータス（作業中、詰まり中、休憩、仮眠中と、いまやっていることの一行。どのくらい続いているかも出す）。在室の帯の自分の名前を押して変える。部屋ごとに保存する。出すのは在室中の人だけで、12時間以上たった状況は、その人が戻ってきたときに消す（何日も前の「作業中」が残らないように）
 - 詰まり（ブロッカー）ボード：何に詰まっているかを登録すると、未解決の一覧に残る。ほかのメンバーは「見ます」で手を挙げられ（先に押した1人だけ）、解決にできるのは登録した本人だけ。登録すると自分の状況が「詰まり中」になり、未解決がなくなると「作業中」に戻る。登録・「見ます」・解決はチャットにもお知らせとして残る
+- 締切カウントダウン：作成者が締切の日時を設定すると、残り時間を出す（残り3時間でオレンジ、1時間で赤）
+- GitHub 連携：作成者が部屋専用の Webhook の URL と合言葉を作り、GitHub のリポジトリに設定すると、push、プルリクエスト、CI（GitHub Actions）の結果が「GitHub」タブに並ぶ。行を押すと、コミットと変わったファイル、PR の説明と変更量、CI のかかった時間などを画面の中で見られる。PR の作成とマージ、CI の失敗はチャットにもお知らせする。複数のリポジトリをつなげる
 - 自動の「離席中」（PC を10分操作していないか画面がロックされたら、名前を薄くして「離席中」と出す。選んだ状況は消さない）。ブラウザの Idle Detection API を使うので、本人が許可したときだけ動く（Chrome、Edge のみ。許可がなければ何もしない）
 - 連投対策のレート制限（1接続あたり 0.5 秒に1通）
 - 部屋が削除されたとき、在室中のユーザーをホームに戻す通知
@@ -92,9 +96,14 @@ GoChat/
 ├── chat.go              # main 関数、ルーティング、WebSocket の受け付け
 ├── hub.go               # 部屋ごとの Hub と、接続ごとの readPump / writePump
 ├── auth.go              # 登録、ログイン、ログアウト、認証ミドルウェア
-├── models.go            # DB モデル。init() で DB に接続し AutoMigrate する
-├── templates/           # HTML（home, chat, login, register, logout）
-├── static/css/          # CSS（home.css, chat.css）
+├── models.go            # DB モデル。initDB() で DB に接続し AutoMigrate する
+├── blockers.go          # 詰まり（ブロッカー）ボードの API
+├── deadline.go          # 締切の API
+├── github.go            # GitHub 連携（Webhook の受け取り、署名の検証、裏で処理する goroutine）
+├── github_test.go       # GitHub 連携のテスト（go test ./...）
+├── templates/           # HTML（home, chat, login, register）
+├── static/css/          # CSS（base.css, auth.css, home.css, chat.css）
+├── static/js/           # JavaScript（theme.js：ライトとダークの切り替え）
 ├── scripts/             # 運用スクリプト（DB のバックアップと取得）
 ├── Dockerfile           # マルチステージビルド
 ├── docker-compose.yml   # app と db をまとめて起動
@@ -182,6 +191,12 @@ docker compose logs -f app
 | POST       | `/rooms/:id/blockers/:bid/resolve` | 解決にする                                                               | 登録した本人               |
 | POST       | `/rooms/:id/blockers/:bid/reopen`  | 未解決に戻す                                                             | 登録した本人               |
 | DELETE     | `/rooms/:id/blockers/:bid`         | 詰まりを削除する                                                         | 登録した本人、部屋の作成者 |
+| POST       | `/rooms/:id/deadline`              | 締切を設定する（`deadline` に RFC 3339。空なら消す）                     | 部屋の作成者               |
+| GET        | `/rooms/:id/github`                | GitHub 連携の設定（Webhook の URL の token と合言葉）を返す              | 部屋の作成者               |
+| POST       | `/rooms/:id/github`                | GitHub と連携する（token と合言葉を作る。連携済みなら今のものを返す）    | 部屋の作成者               |
+| DELETE     | `/rooms/:id/github`                | 連携を解除する（届いた通知の一覧は残す）                                 | 部屋の作成者               |
+| GET        | `/rooms/:id/github/events/:eid`    | GitHub の通知1件の詳しい内容（行を開いたときに読む）                     | メンバー                   |
+| POST       | `/webhooks/github/:token`          | GitHub からの通知を受け取る（下の「GitHub 連携」を参照）                 | 署名（`X-Hub-Signature-256`） |
 
 未ログインで認証が必要なページに来た場合は `/login` にリダイレクトします。「メンバー」の欄のパスは、部屋のメンバーでなければ、部屋があっても 404 を返します（部屋があることを他人に知られないため）。
 
@@ -198,6 +213,8 @@ docker compose logs -f app
 | サーバー → ブラウザ | `chat`                       | 新しいメッセージ（ID、本文、送信者、投稿時刻。時刻は RFC 3339 の UTC）。`kind` が `system` なら詰まりの登録や解決のお知らせ（削除できない）                                                                                |
 | サーバー → ブラウザ | `blockers`                   | 詰まりボードの一覧（未解決すべてと、新しい解決済み10件）。入室したときに送る                                                                                                                                               |
 | サーバー → ブラウザ | `blocker` / `blockerDeleted` | 詰まりが1件増えた・変わった（`blocker`）、削除された（`id`）                                                                                                                                                               |
+| サーバー → ブラウザ | `deadline`                   | 締切（RFC 3339 の UTC。なければ未設定）。入室したときと、変わったときに送る                                                                                                                                                |
+| サーバー → ブラウザ | `githubEvents` / `githubEvent` | GitHub の通知。入室したときに新しい30件（`githubEvents`）、届くたびに1件（`githubEvent`）。詳しい内容は含めず、行を開いたときに HTTP で読む                                                                             |
 | サーバー → ブラウザ | `presence`                   | 在室一覧（`users`：id、username と、状況を設定していれば status、statusText、statusAt、離席中なら idle）と人数（`count`）。人数はユーザーの人数で、同じ人がタブを複数開いていても1人。入退室と状況の変更のたびに全員に送る |
 | サーバー → ブラウザ | `typing` / `stopTyping`      | だれが入力中か                                                                                                                                                                                                             |
 | サーバー → ブラウザ | `delete`                     | 削除されたメッセージの ID                                                                                                                                                                                                  |
@@ -213,15 +230,16 @@ docker compose logs -f app
 
 ## データモデル
 
-GORM の `AutoMigrate` が起動時にテーブルを作ります。`room_members` と `blockers` 以外のテーブルには `gorm.Model` の `id`、`created_at`、`updated_at`、`deleted_at` が付きます（削除は論理削除です）。`room_members` は、外したメンバーを再び招待できるよう、行を本当に消します。
+GORM の `AutoMigrate` が起動時にテーブルを作ります。`room_members`、`blockers`、`github_events` 以外のテーブルには `gorm.Model` の `id`、`created_at`、`updated_at`、`deleted_at` が付きます（削除は論理削除です）。`room_members` は、外したメンバーを再び招待できるよう、行を本当に消します。
 
 | テーブル        | 主な列                                                                   | 制約                                                    |
 | --------------- | ------------------------------------------------------------------------ | ------------------------------------------------------- |
 | `users`         | `username`、`password`（bcrypt ハッシュ）                                | `username` は一意                                       |
-| `rooms`         | `name`、`created_by`（ユーザー ID）                                      | なし（招待制なので、同じ名前の部屋があってよい）        |
+| `rooms`         | `name`、`created_by`（ユーザー ID）、`deadline`、`webhook_token`、`webhook_secret` | `webhook_token` は一意（未連携は NULL）。名前は重複してよい（招待制のため） |
 | `room_members`  | `room_id`、`user_id`、`created_at`、`status`、`status_text`、`status_at` | (`room_id`, `user_id`) は一意。`user_id` にインデックス |
 | `chat_messages` | `content`、`user_id`、`username`、`room_id`、`kind`（空か `system`）     | 履歴を速く読むためのインデックス（`room_id`, `id`）     |
 | `blockers`      | `room_id`、`user_id`、`title`、`helper_id`、`resolved_at`                | `room_id` にインデックス。削除は行を本当に消す          |
+| `github_events` | `room_id`、`delivery_id`、`kind`、`state`、`repo`、`branch`、`actor`、`title`、`number`、`count`、`url`、`detail`（JSON） | `delivery_id` は一意（同じ通知を二重に保存しない）。`room_id` にインデックス |
 
 ## 並行処理の設計
 
@@ -247,6 +265,23 @@ flowchart TB
 6. **レート制限**：1接続あたり 0.5 秒に1通までです。超えた分は保存も配信もせず、本人にだけ `error` で知らせます
 7. **入室時の取りこぼし防止**：履歴は Hub の goroutine が登録の処理の中で読み、送ってから在室者に加えます。メッセージの DB 保存も同じ goroutine で1つずつ行うので、新しいメッセージは「履歴」か「配信」のどちらか一方で必ず届きます（取りこぼしも二重もありません）
 8. **自動再接続**：接続が切れたら、ブラウザが 1秒、2秒、4秒…と待つ時間を倍に延ばしながら（上限30秒）つなぎ直します（指数バックオフ）。待つ時間に 0.5〜1倍のばらつきを掛けて、サーバーの再起動直後に全員が同時につなぎ直すのを避けます。つなぎ直すときは表示済みの一番新しい ID を送り、7. と同じ仕組みで、切れていた間のメッセージだけを受け取ります。つなげなかったときは画面を取り直して、外された・部屋が消えた（404）、ログインが切れた（`/login` への転送）なら再接続をやめます
+9. **GitHub の通知は待ち行列と裏の goroutine で処理**：下の「GitHub 連携」を参照
+
+## GitHub 連携
+
+```mermaid
+flowchart LR
+    GH["GitHub"] -- "POST /webhooks/github/:token" --> W["webhook のハンドラ<br/>① 署名を確かめる<br/>② 待ち行列に入れる<br/>③ すぐ 202 を返す"]
+    W -- "githubQueue（バッファ 100）" --> G["githubWorker goroutine<br/>④ 中身を読む<br/>⑤ DB に保存"]
+    G -- "Publish / SendSystem" --> H["部屋の Hub"]
+    H --> B["ブラウザ"]
+```
+
+1. **署名の検証**：作成者が部屋ごとに作る合言葉（シークレット）で、GitHub が `X-Hub-Signature-256` に入れてくる HMAC-SHA256 を計算し直して比べます。比べるときは `hmac.Equal` を使い、比べる時間から正しい署名を推測されないようにします
+2. **すぐ返事をする**：GitHub は10秒ほどしか待たないので、受け取ったら中身を待ち行列（バッファ付きのチャネル）に入れて、すぐ `202` を返します。待ち行列がいっぱいなら待たずに `503` を返します（GitHub は自動では送り直さないので、Webhook の画面の Recent Deliveries から手で送り直します）
+3. **DB の保存は Hub の外**：待ち行列から1件ずつ取り出す専用の goroutine（`githubWorker`）が、保存してから部屋の Hub に配信を頼みます。通知が続いても、チャットが遅くなりません
+4. **二重に保存しない**：GitHub が通知ごとに付ける `X-GitHub-Delivery` を一意の列にし、`ON CONFLICT DO NOTHING` で保存します。同じ通知を送り直しても1件のままです
+5. **テスト**：署名の検証と、通知の読み取り（push、PR、CI、ping、上限）は DB なしで動くので、`go test ./...` で確かめています（`github_test.go`）
 
 ## 本番環境
 
@@ -342,6 +377,5 @@ docker compose start app
 
 ## 今後の予定
 
-- 締切カウントダウンとフェーズ表示、不在中の会話の要約（Amazon Bedrock）
-- GitHub Webhook 連携（push、PR、CI の通知を部屋に流す）
-- 部屋一覧のリアルタイム化（今は5秒ごとのポーリング）
+- 不在中の会話の要約（Amazon Bedrock）
+- 運営・メンター用の全チーム一覧（作るときに、部屋一覧も WebSocket でリアルタイムにする。今は5秒ごとの読み直しで、タブが裏にある間は止める）
