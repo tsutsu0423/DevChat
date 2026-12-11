@@ -67,6 +67,10 @@ type WSMessage struct {
 
 	// 締切（type が "deadline"）で使う。RFC 3339 の UTC。空（JSON に出てこない）なら締切は未設定
 	Deadline string `json:"deadline,omitempty"`
+
+	// GitHub 連携で使う。"githubEvents" は新しい順の一覧（入室したとき）、"githubEvent" は1件届いたとき
+	GitHubEvents []GitHubEventView `json:"githubEvents,omitempty"`
+	GitHubEvent  *GitHubEventView  `json:"githubEvent,omitempty"`
 }
 
 // RoomView はホーム画面（/rooms）がJSONで返す部屋1件分の情報
@@ -136,6 +140,11 @@ func roomForMember(c *gin.Context) (room Room, userID uint, ok bool) {
 }
 
 func main() {
+	// 最初に DB につなぐ（.env の読み込みもここで行うので、環境変数を読むより先に呼ぶ）
+	initDB()
+	// GitHub の通知を裏で1件ずつ処理する goroutine を動かす（github.go）
+	go githubWorker()
+
 	r := gin.Default()
 	r.LoadHTMLGlob("templates/*.html") // templates フォルダの HTML を、起動時にテンプレートとして読み込む
 
@@ -181,6 +190,9 @@ func main() {
 		ReadBufferSize:  1024,
 		WriteBufferSize: 1024,
 	}
+
+	// GitHub からの通知を受け取る URL（ログインは要らない。本物かどうかは署名で確かめる）
+	registerGitHubWebhook(r)
 
 	authorized := r.Group("/")
 	authorized.Use(authRequired)
@@ -279,6 +291,7 @@ func main() {
 			db.Where("room_id = ?", room.ID).Delete(&ChatMessage{})
 			db.Where("room_id = ?", room.ID).Delete(&RoomMember{})
 			db.Where("room_id = ?", room.ID).Delete(&Blocker{})
+			db.Where("room_id = ?", room.ID).Delete(&GitHubEvent{})
 			db.Delete(&room)
 
 			// 部屋の Hub を一覧（hubs）から外し、接続中の人に知らせて切る
@@ -420,6 +433,7 @@ func main() {
 		// 詰まりボード（blockers.go）
 		registerBlockerRoutes(authorized)
 		registerDeadlineRoutes(authorized)
+		registerGitHubRoutes(authorized)
 
 		// 部屋ごとのチャット画面（メンバーだけ）
 		authorized.GET("/rooms/:id", func(c *gin.Context) {
