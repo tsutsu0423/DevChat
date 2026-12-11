@@ -294,6 +294,11 @@ func (h *Hub) run() {
 			case c.send <- deadlineMessage(h.id):
 			default:
 			}
+			// GitHub の通知の一覧も同じ考え方で送る（新しい通知の Publish もこの goroutine を通る）
+			select {
+			case c.send <- githubEventsMessage(h.id):
+			default:
+			}
 			// 在室一覧に状況を付けるため、まだ覚えていなければ DB から読む
 			if _, ok := h.statuses[c.userID]; !ok {
 				h.statuses[c.userID] = loadStatus(h.id, c.userID)
