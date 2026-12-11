@@ -155,8 +155,17 @@
       });
 
       loadRooms();
-      // 他の人の入退室に合わせて在室人数がだいたい最新になるよう、定期的に再取得する
-      setInterval(loadRooms, 5000);
+      // 他の人の入退室に合わせて在室人数がだいたい最新になるよう、5秒ごとに読み直す。
+      // ただし、このタブが裏にある（別のタブやアプリを見ている）間は読まない。
+      // 見ていない画面のために、サーバーへ問い合わせ続けるのは無駄なため
+      // （document.hidden は、タブが裏にあるか、最小化されているときに true になる）
+      setInterval(function () {
+        if (!document.hidden) loadRooms();
+      }, 5000);
+      // タブが表に戻ったら、5秒を待たずにすぐ読み直す（裏にある間に招待や入退室があっても、すぐ最新になる）
+      document.addEventListener("visibilitychange", function () {
+        if (!document.hidden) loadRooms();
+      });
     </script>
   </body>
 </html>
