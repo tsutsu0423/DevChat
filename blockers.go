@@ -132,12 +132,22 @@ func hasOpenBlocker(roomID, userID uint) bool {
 	return count > 0
 }
 
-// backToWorkingIfDone は、その人の未解決の詰まりがなくなったら、状況を「詰まり中」から「作業中」に戻す。
-// その間に本人が自分で状況を変えていたら（もう「詰まり中」でなければ）、何もしない
-func backToWorkingIfDone(h *Hub, roomID, userID uint) {
-	if !hasOpenBlocker(roomID, userID) {
+// syncStuckStatus は、詰まりを1件解決または削除したあと、その人の状況を残りの詰まりに合わせる。
+//   - 未解決の詰まりがなくなったら、「詰まり中」から「作業中」に戻す
+//   - まだ残っていれば、「詰まり中」のまま、一行を残っている詰まり（一番新しいもの）の題名にする
+//     （詰まりを2件登録して後のほうを解決したとき、解決済みの題名で「詰まり中」と出続けないように）
+// どちらも onlyIf を "stuck" にするので、その間に本人が自分で状況を変えていたら、何もしない。
+// 「詰まり中」のまま一行だけ変えるときは、handleStatus が始まった時刻を引き継ぐので、詰まっている時間は0分に戻らない
+func syncStuckStatus(h *Hub, roomID, userID uint) {
+	var latest Blocker
+	err := db.Where("room_id = ? AND user_id = ? AND resolved_at IS NULL", roomID, userID).
+		Order("id desc").First(&latest).Error
+	if err != nil {
+		// 見つからない＝未解決の詰まりがもうない
 		h.SetStatus(userID, "working", "", "stuck")
+		return
 	}
+	h.SetStatus(userID, "stuck", statusTextFromTitle(latest.Title), "stuck")
 }
 
 // formatDuration は「45分」「2時間5分」のような長さの文字にする（解決までにかかった時間のお知らせ用）
@@ -287,7 +297,7 @@ func registerBlockerRoutes(r *gin.RouterGroup) {
 		h.SendSystem(userID, name, fmt.Sprintf("%s さんの詰まりが解決しました（%s）：%s",
 			name, formatDuration(now.Sub(blocker.CreatedAt)), blocker.Title))
 		publishBlocker(h, blocker.ID)
-		backToWorkingIfDone(h, room.ID, userID)
+		syncStuckStatus(h, room.ID, userID)
 		c.Status(http.StatusNoContent)
 	})
 
@@ -332,7 +342,7 @@ func registerBlockerRoutes(r *gin.RouterGroup) {
 		msg, _ := json.Marshal(WSMessage{Type: "blockerDeleted", ID: blocker.ID})
 		h.Publish(msg)
 		if blocker.ResolvedAt == nil {
-			backToWorkingIfDone(h, room.ID, blocker.UserID)
+			syncStuckStatus(h, room.ID, blocker.UserID)
 		}
 		c.Status(http.StatusNoContent)
 	})
