@@ -12,6 +12,7 @@ Go 製のリアルタイムチャットアプリケーションです。部屋�
 - 部屋ごとのリアルタイムチャット（WebSocket）
 - チャット履歴の保存と、入室時の履歴表示
 - 自分のメッセージの削除
+- 画像の添付（PNG、JPEG、GIF。5MB まで）：ボタン、貼り付け（Ctrl+V）、ドラッグ＆ドロップで送れる。送る前に確認のダイアログでプレビューを出す。撮影場所などの情報（EXIF）はサーバーで取り除き、写真の向きだけを残す。押すと元の大きさで別のタブに開く
 - 画面の幅で3段階に切り替える：幅 1200px 以上は3列（左に自分の状況とメンバー、真ん中にチャット、右に締切と「詰まり」「GitHub」のタブ）、900〜1199px は2列（チャットと右のサイドバー。自分の状況とメンバーは「チーム」タブ）、それより狭い画面は1列（在室の帯とダイアログを使う）
 - ライトとダークの切り替え（初めは OS の設定に合わせ、選んだものはブラウザに覚える）
 - 時刻は「22:03」の形で出し、日付が変わるところに区切り線（「今日」「昨日」「12月8日(月)」）を入れる
@@ -101,6 +102,8 @@ GoChat/
 ├── deadline.go          # 締切の API
 ├── github.go            # GitHub 連携（Webhook の受け取り、署名の検証、裏で処理する goroutine）
 ├── github_test.go       # GitHub 連携のテスト（go test ./...）
+├── images.go            # 画像の添付（受け取り、中身の確認、メタデータの除去、配信）
+├── images_test.go       # 画像の確認とメタデータの除去のテスト
 ├── templates/           # HTML（home, chat, login, register）
 ├── static/css/          # CSS（base.css, auth.css, home.css, chat.css）
 ├── static/js/           # JavaScript（theme.js：ライトとダークの切り替え）
@@ -121,6 +124,7 @@ GoChat/
 | ボリューム | マウント先                 | 中身                                    |
 | ---------- | -------------------------- | --------------------------------------- |
 | `pgdata`   | `/var/lib/postgresql/data` | DB のデータ。コンテナを作り直しても残る |
+| `uploads`  | `/app/uploads`（app）      | 送られた画像（`<部屋ID>/<推測されない名前>`）。コンテナを作り直しても残る |
 
 アプリはテンプレートと CSS をイメージの中に持っているので、ホストのディレクトリをマウントする必要はありません。ログは標準出力に出るので、`docker compose logs app` で見られます。
 
@@ -196,6 +200,8 @@ docker compose logs -f app
 | POST       | `/rooms/:id/github`                | GitHub と連携する（token と合言葉を作る。連携済みなら今のものを返す）    | 部屋の作成者               |
 | DELETE     | `/rooms/:id/github`                | 連携を解除する（届いた通知の一覧は残す）                                 | 部屋の作成者               |
 | GET        | `/rooms/:id/github/events/:eid`    | GitHub の通知1件の詳しい内容（行を開いたときに読む）                     | メンバー                   |
+| POST       | `/rooms/:id/images`                | 画像を送る（フォームの `image`。5MB まで、1人2秒に1枚、1部屋300MB まで） | メンバー                   |
+| GET        | `/rooms/:id/images/:key`           | 画像を返す（`Cache-Control: private` で Cloudflare に覚えさせない）      | メンバー                   |
 | POST       | `/webhooks/github/:token`          | GitHub からの通知を受け取る（下の「GitHub 連携」を参照）                 | 署名（`X-Hub-Signature-256`） |
 
 未ログインで認証が必要なページに来た場合は `/login` にリダイレクトします。「メンバー」の欄のパスは、部屋のメンバーでなければ、部屋があっても 404 を返します（部屋があることを他人に知られないため）。
@@ -210,7 +216,7 @@ docker compose logs -f app
 | サーバー → ブラウザ | `history`                    | 接続直後の履歴。新しい50件を古い順の配列（`messages`）でまとめて送り、さらに古いものがあれば `hasMore` が true                                                                                                             |
 | サーバー → ブラウザ | `olderHistory`               | `loadOlder` への返事。形は `history` と同じ                                                                                                                                                                                |
 | サーバー → ブラウザ | `missed`                     | 再接続（`/rooms/:id/ws?after=<表示済みの一番新しいID>`）したときの、切れていた間のメッセージ（古い順）。50件を超えていたら、代わりに `reset: true` 付きの `history` を送り、ブラウザは表示を作り直す                       |
-| サーバー → ブラウザ | `chat`                       | 新しいメッセージ（ID、本文、送信者、投稿時刻。時刻は RFC 3339 の UTC）。`kind` が `system` なら詰まりの登録や解決のお知らせ（削除できない）                                                                                |
+| サーバー → ブラウザ | `chat`                       | 新しいメッセージ（ID、本文、送信者、投稿時刻。時刻は RFC 3339 の UTC）。`kind` が `system` なら詰まりの登録や解決のお知らせ（削除できない）、`image` なら画像（`image` に URL、幅、高さ）                                                                              |
 | サーバー → ブラウザ | `blockers`                   | 詰まりボードの一覧（未解決すべてと、新しい解決済み10件）。入室したときに送る                                                                                                                                               |
 | サーバー → ブラウザ | `blocker` / `blockerDeleted` | 詰まりが1件増えた・変わった（`blocker`）、削除された（`id`）                                                                                                                                                               |
 | サーバー → ブラウザ | `deadline`                   | 締切（RFC 3339 の UTC。なければ未設定）。入室したときと、変わったときに送る                                                                                                                                                |
@@ -237,7 +243,7 @@ GORM の `AutoMigrate` が起動時にテーブルを作ります。`room_member
 | `users`         | `username`、`password`（bcrypt ハッシュ）                                | `username` は一意                                       |
 | `rooms`         | `name`、`created_by`（ユーザー ID）、`deadline`、`webhook_token`、`webhook_secret` | `webhook_token` は一意（未連携は NULL）。名前は重複してよい（招待制のため） |
 | `room_members`  | `room_id`、`user_id`、`created_at`、`status`、`status_text`、`status_at` | (`room_id`, `user_id`) は一意。`user_id` にインデックス |
-| `chat_messages` | `content`、`user_id`、`username`、`room_id`、`kind`（空か `system`）     | 履歴を速く読むためのインデックス（`room_id`, `id`）     |
+| `chat_messages` | `content`、`user_id`、`username`、`room_id`、`kind`（空か `system` か `image`）、`image_key`、`image_type`、`image_width`、`image_height`、`image_size` | 履歴を速く読むためのインデックス（`room_id`, `id`）。`image_key` にインデックス |
 | `blockers`      | `room_id`、`user_id`、`title`、`helper_id`、`resolved_at`                | `room_id` にインデックス。削除は行を本当に消す          |
 | `github_events` | `room_id`、`delivery_id`、`kind`、`state`、`repo`、`branch`、`actor`、`title`、`number`、`count`、`url`、`detail`（JSON） | `delivery_id` は一意（同じ通知を二重に保存しない）。`room_id` にインデックス |
 
@@ -330,6 +336,7 @@ flowchart LR
 | サーバーでの保持 | 14日分。古いものは自動で削除                                                                       | PC を数日つけなくても、次に起動したときにまとめて取ってこられるため            |
 | PC へのコピー    | `scripts/pull-backups.ps1` を Windows のタスクスケジューラで毎日実行。未取得のファイルだけをコピー | PC からサーバーへ取りに行く形にすると、PC 側で外から入れる口を開けずに済むため |
 | 権限             | バックアップは本人だけが読めるようにしている（`umask 077`）                                        | 中身にパスワードのハッシュとメッセージが入るため                               |
+| 画像             | 同じスクリプトで、`docker compose cp app:/app/uploads -` を tar にして保存。PC では30日分を保持    | アプリのコンテナには tar がない（distroless）が、cp は Docker 側が行うので使えるため。毎日全部の画像が入るので、PC では期間を区切る |
 
 ### DB の復元
 
@@ -366,6 +373,7 @@ docker compose start app
 | WebSocket         | HTTPS のページでは `wss://` で接続する。接続時にも部屋のメンバーかを確かめる                                            |
 | 部屋の権限        | 画面、WebSocket、API のすべてで、サーバー側でメンバーか・作成者かを確かめる                                             |
 | 秘密情報          | `.env` を Git とイメージの両方から除外している                                                                          |
+| 画像              | 拡張子ではなく中身で PNG、JPEG、GIF かを確かめる（SVG は中にスクリプトを書けるので受け付けない）。縦横が大きすぎる画像は断る。EXIF などのメタデータは、画素に触れずにファイルの部品単位で取り除く（画質は落ちない）。名前は推測されない32文字で、読むときもメンバーかを確かめる。`X-Content-Type-Options: nosniff` と `Content-Security-Policy: sandbox` を付けて返す |
 | コンテナ          | distroless イメージを使い、`nonroot` ユーザーで実行している                                                             |
 
 ## 既知の課題
