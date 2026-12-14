@@ -34,6 +34,10 @@ const (
 	maxStatusTextLen = 50
 	// statusMinInterval: 1接続から状況の変更を受け付ける最短間隔（連打で DB への書き込みと全員への配信が続かないように）
 	statusMinInterval = 1 * time.Second
+	// typingMinInterval: 1接続からの「入力中」を中継する最短間隔。
+	// 制限がないと、大量に送られたときに全員へ中継し続け、受け取りの遅い人の送信キューがあふれて切断されてしまう
+	// （ブラウザは約1.5秒に1回しか送らないので、普通に使っていて捨てられることはない）
+	typingMinInterval = 1 * time.Second
 	// staleStatusAfter: 不在だった人が戻ってきたとき、状況を設定してからこれ以上たっていれば「未設定」に戻す。
 	// 何日も前の「作業中」がそのまま出ないように。スリープや Wi-Fi の切り替えで少し切れただけなら残る長さにしている
 	staleStatusAfter = 12 * time.Hour
@@ -153,6 +157,11 @@ type Client struct {
 
 	// lastStatusAt: 直近で状況を変えた時刻（レート制限用。lastChatAt と同じく readPump だけが触る）
 	lastStatusAt time.Time
+
+	// lastTypingAt: 直近で「入力中」を中継した時刻（レート制限用。readPump だけが触る）
+	lastTypingAt time.Time
+	// typingShown: 「入力中」を中継して、まだ stopTyping で消していないか（readPump だけが触る）
+	typingShown bool
 
 	// lastChatAt: 直近でチャットを送信した時刻（レート制限用）。
 	// readPumpのgoroutineだけが読み書きするので、他のフィールドと同様に
@@ -734,7 +743,23 @@ func (c *Client) readPump() {
 			c.hub.broadcast <- BroadcastMsg{Content: incoming.Content, UserID: c.userID, Username: c.username}
 		case "delete":
 			c.hub.deleteReq <- DeleteReq{MsgID: incoming.ID, UserID: c.userID}
-		case "typing", "stopTyping":
+		case "typing":
+			// 「入力中」は typingMinInterval に1回まで中継する。超えた分は黙って捨てる
+			// （表示は stopTyping が届くまで残るので、間引いても見た目は変わらない）
+			if time.Since(c.lastTypingAt) < typingMinInterval {
+				continue
+			}
+			c.lastTypingAt = time.Now()
+			c.typingShown = true
+			c.hub.typingReq <- TypingReq{Kind: incoming.Type, UserID: c.userID, Username: c.username}
+		case "stopTyping":
+			// 表示を消すための知らせ。「入力中」を中継して、まだ消していないときだけ中継する。
+			// こうすると stopTyping も typing と同じ回数までしか中継されない
+			// （時間で制限すると、最後の stopTyping を捨てて「入力中」が出たままになることがある）
+			if !c.typingShown {
+				continue
+			}
+			c.typingShown = false
 			c.hub.typingReq <- TypingReq{Kind: incoming.Type, UserID: c.userID, Username: c.username}
 		case "loadOlder":
 			// 上にスクロールしたときの「もっと古い履歴をください」。
