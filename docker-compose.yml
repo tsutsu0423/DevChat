@@ -24,6 +24,11 @@ services:
       # .env に COOKIE_SECURE がなければ true（https のときだけ Cookie を送る）。:-true は「空なら true」という意味
       COOKIE_SECURE: ${COOKIE_SECURE:-true}
       GIN_MODE: release
+      # 画像の保存先（下の volumes でつないだ場所）
+      UPLOAD_DIR: /app/uploads
+    volumes:
+      # 送られた画像を volume に置く。コンテナを作り直しても（up --build）画像が消えないように
+      - uploads:/app/uploads
     depends_on:
       db:
         condition: service_healthy
@@ -31,3 +36,4 @@ services:
 
 volumes:
   pgdata:
+  uploads:
