@@ -285,6 +285,113 @@ form#composer {
   background: var(--accent-dark);
 }
 
+/* 画像を添付するボタン（入力欄の左）。送信ボタンと同じ大きさで、目立ちすぎないよう枠だけにする */
+#attach-btn {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 40px;
+  height: 40px;
+  flex-shrink: 0;
+  padding: 0;
+  border: none;
+  border-radius: 50%;
+  background: none;
+  /* --muted だと白い背景でコントラスト比が 3 を下回り、記号が見えにくいので、濃い文字の色を少し薄めて使う */
+  color: var(--text);
+  opacity: 0.65;
+  cursor: pointer;
+}
+
+#attach-btn:hover {
+  background: var(--bubble-other);
+  opacity: 1;
+}
+
+/* 画像のメッセージ。吹き出しの色と余白をなくし、画像だけを出す
+   （.message.mine .bubble より強く効かせるため、.message を前に付ける） */
+.message .bubble.image-bubble {
+  padding: 0;
+  background: none;
+  max-width: 100%;
+}
+
+.chat-image-link {
+  display: block;
+}
+
+/* 幅と縦横の比は chat.html の createImageEl が付ける。狭い画面では max-width で縮み、高さは比に合わせて決まる */
+.chat-image {
+  display: block;
+  max-width: 100%;
+  height: auto;
+  border-radius: 12px;
+  border: 1px solid var(--border);
+  background: var(--bubble-other); /* 読み込むまでの間、場所がわかるように薄い色を敷く */
+  object-fit: contain;
+}
+
+/* 画像のファイルを持ってチャット欄の上に来ている間、「ここに落とせる」と伝える枠 */
+.chat-main.dragging {
+  outline: 2px dashed var(--accent);
+  outline-offset: -6px;
+}
+
+/* 画像を送る前の確認のダイアログ（大きさや角の丸みは、ほかのダイアログと同じ） */
+#image-dialog {
+  width: min(420px, calc(100% - 32px));
+  padding: 18px 20px;
+  border: none;
+  border-radius: 12px;
+  box-shadow: var(--shadow-strong);
+  color: var(--text);
+}
+
+#image-dialog::backdrop {
+  background: var(--backdrop);
+}
+
+.image-preview {
+  display: block;
+  max-width: 100%;
+  max-height: 50vh;
+  margin: 0 auto;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+}
+
+.image-dialog-actions {
+  display: flex;
+  gap: 8px;
+  margin-top: 12px;
+}
+
+.image-dialog-actions .image-send {
+  flex: 1;
+  margin-top: 0;
+}
+
+.image-dialog-actions .image-send:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+
+.image-cancel {
+  flex: 1;
+  padding: 8px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: none;
+  color: var(--text);
+  font: inherit;
+  font-size: 14px;
+  cursor: pointer;
+}
+
+.image-cancel:hover {
+  background: var(--bubble-other);
+}
+
 #messages::-webkit-scrollbar {
   width: 6px;
 }
