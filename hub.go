@@ -330,6 +330,9 @@ func (h *Hub) run() {
 			// 削除のあと、接続が閉じきるまでの間に届いたチャットは、削除された部屋に保存しない
 			if !h.deleted {
 				h.handleChat(bm)
+			} else if bm.Image != nil {
+				// 削除と入れ違いに保存された画像のファイルは、どのメッセージからも使われないので消す
+				removeImageFile(h.id, bm.Image.Key)
 			}
 
 		case req := <-h.deleteReq:
@@ -606,7 +609,7 @@ func loadHistory(roomID, beforeID uint) (msgs []WSMessage, hasMore bool) {
 
 // chatWireMessage は、DB のメッセージ1件をブラウザに送る形にする
 func chatWireMessage(m ChatMessage) WSMessage {
-	return WSMessage{
+	w := WSMessage{
 		Type:      "chat",
 		ID:        m.ID,
 		Content:   m.Content,
@@ -615,6 +618,10 @@ func chatWireMessage(m ChatMessage) WSMessage {
 		Kind:      m.Kind,
 		CreatedAt: formatWireTime(m.CreatedAt),
 	}
+	if m.Kind == "image" {
+		w.Image = &ImageView{URL: imageURL(m.RoomID, m.ImageKey), Width: m.ImageWidth, Height: m.ImageHeight}
+	}
+	return w
 }
 
 // historyMessage は、履歴をまとめて1つのメッセージにする（1件ずつ送ると、ブラウザが1件ごとに描画して重くなる）。
@@ -653,17 +660,23 @@ func missedMessage(roomID, afterID uint) []byte {
 // （旧 handleMessage 相当の処理をルーム単位に持ち込んだもの）
 func (h *Hub) handleChat(bm BroadcastMsg) {
 	chatMsg := ChatMessage{Content: bm.Content, UserID: bm.UserID, Username: bm.Username, RoomID: h.id, Kind: bm.Kind}
-	db.Create(&chatMsg)
+	if bm.Image != nil {
+		chatMsg.ImageKey = bm.Image.Key
+		chatMsg.ImageType = bm.Image.Type
+		chatMsg.ImageWidth = bm.Image.Width
+		chatMsg.ImageHeight = bm.Image.Height
+		chatMsg.ImageSize = bm.Image.Size
+	}
+	if err := db.Create(&chatMsg).Error; err != nil {
+		log.Printf("メッセージを保存できませんでした: %v", err)
+		if bm.Image != nil {
+			removeImageFile(h.id, bm.Image.Key) // どのメッセージからも使われないファイルを残さない
+		}
+		return
+	}
 
-	msg, _ := json.Marshal(WSMessage{
-		Type:      "chat",
-		ID:        chatMsg.ID,
-		Content:   bm.Content,
-		UserID:    bm.UserID,
-		Username:  bm.Username,
-		Kind:      bm.Kind,
-		CreatedAt: formatWireTime(chatMsg.CreatedAt),
-	})
+	// 送る形は、履歴と同じ関数で作る（画像の URL の作り方などを1か所にまとめるため）
+	msg, _ := json.Marshal(chatWireMessage(chatMsg))
 	h.send(msg)
 }
 
@@ -672,12 +685,17 @@ func (h *Hub) handleDelete(req DeleteReq) {
 	var chatMsg ChatMessage
 	db.First(&chatMsg, req.MsgID)
 
-	// お知らせ（Kind が "system"）は、出来事の記録なので消せない
-	if chatMsg.ID == 0 || chatMsg.UserID != req.UserID || chatMsg.RoomID != h.id || chatMsg.Kind != "" {
+	// お知らせ（Kind が "system"）は、出来事の記録なので消せない。消せるのは普通のメッセージと画像だけ
+	if chatMsg.ID == 0 || chatMsg.UserID != req.UserID || chatMsg.RoomID != h.id ||
+		(chatMsg.Kind != "" && chatMsg.Kind != "image") {
 		return
 	}
 
 	db.Delete(&chatMsg)
+	// 画像なら、ファイルも消す（行は論理削除で残るが、画像はディスクを使うので残さない）
+	if chatMsg.Kind == "image" {
+		removeImageFile(h.id, chatMsg.ImageKey)
+	}
 
 	msg, _ := json.Marshal(WSMessage{Type: "delete", ID: req.MsgID})
 	h.send(msg)
