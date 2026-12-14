@@ -75,7 +75,7 @@
 
 **残っている小さな課題（2026-12-10 時点。Cookie の Secure、削除した部屋の後始末、プロジェクト名の上限は 2026-12-10 に完了）**
 
-- Origin の明示、`typing` の連投制限（時刻の表示は 2026-12-10 に完了。部屋一覧の WebSocket 化は 2026-12-11 に見送り）
+- `typing` の連投制限（時刻の表示は 2026-12-10 に完了。部屋一覧の WebSocket 化は 2026-12-11 に、Origin の明示は 2026-12-14 に見送り）
 
 ### 0. DB の定期バックアップ（2026-11-25 完了）
 
@@ -127,7 +127,10 @@
 - **設定**
   - `session_secret`（完了）：空なら起動しない。32文字未満なら警告を出す
   - Cookie の `Secure`（2026-12-10 完了）：`chat.go` の `cookieSecure()`。環境変数 `COOKIE_SECURE` が `false` のときだけ外す（書かなければ true。`docker-compose.yml` で `${COOKIE_SECURE:-true}`）。ログアウト（`auth.go`）も同じ値にする。`http://localhost` は Chrome などが安全とみなすので外さなくても動く。困るのはスマホから LAN の IP を http で開くときなど
-  - WebSocket の Origin：gorilla/websocket は、何も設定しなくても同じサイトからの接続だけ受け付ける（以前「チェックがない」と書いたのは誤り）。Nginx Proxy Manager 経由でも確実になるよう、許可するドメインを明示する
+  - WebSocket の Origin（2026-12-14 に明示は見送り）：今でも2重に守られているため
+    - ① gorilla/websocket の標準の CheckOrigin が、`Origin` のドメインと接続先の `Host` が同じときだけ受け付ける（悪いサイトからの接続＝クロスサイト WebSocket ハイジャックを断る）
+    - ② Cookie が `SameSite=Lax` なので、別のサイトから始まった WebSocket の接続には、ログインの Cookie が送られない
+    - ①は `Host` と比べるので、Nginx Proxy Manager や Cloudflare が `Host` を書き換えるように設定が変わると働かなくなる（今は書き換えられておらず、本番で動いている）。そうなったら `ALLOWED_ORIGINS` のような環境変数で、許可するサイトを明示する
 
 ### 3. 部屋の仕組み
 
