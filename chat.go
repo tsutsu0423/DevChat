@@ -28,7 +28,8 @@ type BroadcastMsg struct {
 	Content  string
 	UserID   uint
 	Username string
-	Kind     string // 空なら普通のメッセージ、"system" なら詰まりの登録などのお知らせ（ChatMessage.Kind）
+	Kind     string // 空なら普通のメッセージ、"system" なら詰まりの登録などのお知らせ、"image" なら画像（ChatMessage.Kind）
+	Image    *ImageMeta // 画像のとき、保存したファイルの情報（images.go）。ほかは nil
 }
 
 // WSMessage はWebSocketでやり取りするJSONメッセージの共通フォーマット
@@ -58,8 +59,10 @@ type WSMessage struct {
 	// ブラウザからの「状況を変えたい」（type が "setStatus"）で使う。いまやっていることの一行は Content に入れる
 	Status string `json:"status,omitempty"`
 
-	// メッセージの種類（type が "chat" のとき）。"system" なら詰まりの登録などのお知らせ
+	// メッセージの種類（type が "chat" のとき）。"system" なら詰まりの登録などのお知らせ、"image" なら画像
 	Kind string `json:"kind,omitempty"`
+	// 画像（kind が "image" のとき）。URL と、表示する幅と高さ
+	Image *ImageView `json:"image,omitempty"`
 
 	// 詰まりボードで使う。"blockers" は一覧をまとめて（入室したとき）、"blocker" は1件が増えたか変わったとき
 	Blockers []BlockerView `json:"blockers,omitempty"`
@@ -144,6 +147,13 @@ func main() {
 	initDB()
 	// GitHub の通知を裏で1件ずつ処理する goroutine を動かす（github.go）
 	go githubWorker()
+	// 画像の保存先（images.go）。Docker では volume をつないだ場所を環境変数で渡す
+	if dir := os.Getenv("UPLOAD_DIR"); dir != "" {
+		uploadDir = dir
+	}
+	if err := os.MkdirAll(uploadDir, 0o750); err != nil {
+		log.Printf("画像の保存先 %s を作れませんでした（画像は送れません）: %v", uploadDir, err)
+	}
 
 	r := gin.Default()
 	r.LoadHTMLGlob("templates/*.html") // templates フォルダの HTML を、起動時にテンプレートとして読み込む
@@ -293,6 +303,10 @@ func main() {
 			db.Where("room_id = ?", room.ID).Delete(&Blocker{})
 			db.Where("room_id = ?", room.ID).Delete(&GitHubEvent{})
 			db.Delete(&room)
+			// 画像のファイルも部屋のフォルダごと消す（メッセージは論理削除で行が残るが、画像はディスクを使うので消す）
+			if err := os.RemoveAll(roomImageDir(room.ID)); err != nil {
+				log.Printf("部屋の画像を消せませんでした: %v", err)
+			}
 
 			// 部屋の Hub を一覧（hubs）から外し、接続中の人に知らせて切る
 			// （知らせを受けたブラウザはホームへ戻る）。
@@ -434,6 +448,7 @@ func main() {
 		registerBlockerRoutes(authorized)
 		registerDeadlineRoutes(authorized)
 		registerGitHubRoutes(authorized)
+		registerImageRoutes(authorized)
 
 		// 部屋ごとのチャット画面（メンバーだけ）
 		authorized.GET("/rooms/:id", func(c *gin.Context) {
