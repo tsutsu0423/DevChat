@@ -2,7 +2,7 @@
 # GoChat の DB を pg_dump でバックアップするスクリプト（本番サーバーの cron で毎日実行する）
 #
 # 置き場所：サーバーの ~/bin/gochat-backup.sh（このファイルをコピーして使う）
-# 出力先  ：~/backups/gochat_YYYYMMDD_HHMM.sql.gz
+# 出力先  ：~/backups/gochat_YYYYMMDD_HHMM.sql.gz（DB）と ~/backups/gochat_uploads_YYYYMMDD_HHMM.tar（画像）
 # 取り出し：デスクトップPCの scripts/pull-backups.ps1 が D ドライブにコピーする
 
 # -e: コマンドが失敗したらそこで止める
@@ -53,8 +53,20 @@ fi
 mv "$TMP" "$OUT"
 log "保存しました：$OUT（$(du -h "$OUT" | cut -f1)）"
 
+# 送られた画像（app コンテナの /app/uploads）もまとめて保存する。
+# docker compose cp の送り先を - にすると、フォルダを tar（複数のファイルを1つにまとめる形式）にして画面に出すので、
+# それをそのままファイルに書く。アプリのコンテナには tar などのコマンドがない（distroless）が、cp は Docker 側が行うので使える。
+# 画像はもともと圧縮されていて gzip でほとんど小さくならないので、圧縮しない
+UPLOADS_OUT="$BACKUP_DIR/gochat_uploads_${STAMP}.tar"
+UPLOADS_TMP="${UPLOADS_OUT}.tmp"
+trap 'rm -f "$TMP" "$UPLOADS_TMP"' EXIT
+docker compose cp app:/app/uploads - > "$UPLOADS_TMP"
+tar -tf "$UPLOADS_TMP" > /dev/null # tar として読めるか（壊れていないか）確かめる
+mv "$UPLOADS_TMP" "$UPLOADS_OUT"
+log "保存しました：$UPLOADS_OUT（$(du -h "$UPLOADS_OUT" | cut -f1)）"
+
 # KEEP_DAYS より古いバックアップを消す（手動で取った .sql は対象外）
-find "$BACKUP_DIR" -maxdepth 1 -name 'gochat_*.sql.gz' -mtime +"$KEEP_DAYS" -print -delete |
+find "$BACKUP_DIR" -maxdepth 1 \( -name 'gochat_*.sql.gz' -o -name 'gochat_uploads_*.tar' \) -mtime +"$KEEP_DAYS" -print -delete |
   while read -r f; do log "古いバックアップを削除：$f"; done
 
 log "バックアップ完了"
