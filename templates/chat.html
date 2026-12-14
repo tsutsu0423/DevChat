@@ -7,7 +7,7 @@
     <!-- ?v= は版の番号。番号を変えると、ブラウザは「別のファイル」とみなして必ず読み直す
          （以前の版の CSS を覚えているブラウザでも、新しい CSS が使われるようにするため） -->
     <link rel="stylesheet" href="/static/css/base.css?v=8" />
-    <link rel="stylesheet" href="/static/css/chat.css?v=20" />
+    <link rel="stylesheet" href="/static/css/chat.css?v=21" />
     <!-- ライトとダークを決める。画面が描かれる前に色を決めたいので、body ではなく head で読む -->
     <script src="/static/js/theme.js?v=1"></script>
   </head>
@@ -60,6 +60,16 @@
           <p id="composer-notice" role="status"></p>
 
           <form id="composer">
+            <!-- 画像を添付するボタン。押すと、隠してあるファイルの選択（input type="file"）を開く。
+                 貼り付け（Ctrl+V）とドラッグ＆ドロップでも送れる。accept は選ぶ画面で出すファイルの種類（サーバーでも中身を確かめる） -->
+            <button type="button" id="attach-btn" aria-label="画像を添付" title="画像を添付（貼り付け、ドラッグ＆ドロップでも送れます）">
+              <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <rect x="3" y="4" width="18" height="16" rx="2" />
+                <circle cx="9" cy="10" r="2" />
+                <path d="M21 16l-5-5-9 9" />
+              </svg>
+            </button>
+            <input type="file" id="image-input" accept="image/png,image/jpeg,image/gif" hidden />
             <!-- 複数行で書けるよう textarea にする。rows="1" で最初は1行の高さ（入力に合わせて伸びる） -->
             <textarea placeholder="メッセージを入力（Shift+Enter で改行）" id="text" rows="1"></textarea>
             <button type="submit" id="send-btn" aria-label="送信">➤</button>
@@ -247,6 +257,21 @@
           PC を10分操作していないとき「離席中」と表示する
         </label>
         <p id="idle-note" class="idle-note"></p>
+      </div>
+    </dialog>
+
+    <!-- 画像を送る前の確認。貼り付けたつもりのない画像（別の画面のスクリーンショットなど）を
+         うっかり送らないよう、何を送るかを見せてから送る -->
+    <dialog id="image-dialog" aria-labelledby="image-dialog-title">
+      <div class="dialog-head">
+        <h2 id="image-dialog-title">この画像を送りますか？</h2>
+        <button type="button" id="image-cancel-x" class="dialog-close" aria-label="閉じる">×</button>
+      </div>
+      <img id="image-preview" class="image-preview" alt="送る画像のプレビュー" />
+      <p id="image-error" class="members-error" role="status"></p>
+      <div class="image-dialog-actions">
+        <button type="button" id="image-cancel" class="image-cancel">やめる</button>
+        <button type="button" id="image-send" class="status-save image-send">送信</button>
       </div>
     </dialog>
 
@@ -556,7 +581,12 @@
 
         var bubble = document.createElement("div");
         bubble.className = "bubble";
-        bubble.innerText = m.content;
+        if (m.kind === "image" && m.image) {
+          bubble.classList.add("image-bubble");
+          bubble.appendChild(createImageEl(m));
+        } else {
+          bubble.innerText = m.content;
+        }
         row.appendChild(bubble);
 
         // 自分のメッセージにだけ削除ボタンを追加する
@@ -573,6 +603,34 @@
 
         div.appendChild(row);
         return div;
+      }
+
+      // チャット欄に出す画像の大きさの上限（px）。大きな画像は、縦横の比を保ったままこの中に収まるよう縮める
+      var IMAGE_MAX_SIDE = 320;
+
+      // 画像のメッセージの中身を作る。押すと、元の大きさの画像を別のタブで開く
+      function createImageEl(m) {
+        var w = m.image.width;
+        var h = m.image.height;
+        var scale = Math.min(1, IMAGE_MAX_SIDE / w, IMAGE_MAX_SIDE / h);
+
+        var link = document.createElement("a");
+        link.href = m.image.url;
+        link.target = "_blank"; // 別のタブで開く
+        link.rel = "noopener"; // 開いたタブから、この画面を操作させない
+        link.className = "chat-image-link";
+
+        var img = document.createElement("img");
+        img.className = "chat-image";
+        img.src = m.image.url;
+        img.alt = (m.userID === currentUserID ? "自分" : m.username + " さん") + "が送った画像";
+        img.loading = "lazy"; // 画面に近づくまで読み込まない（古い履歴の画像を一度に読まない）
+        // 読み込む前から、縦横の比に合わせて場所を空けておく。空けておかないと、画像が読み込まれた瞬間に
+        // チャット欄の中身が伸びて、一番下（最新）が見えなくなったり、読んでいた場所がずれたりする
+        img.style.width = Math.round(w * scale) + "px";
+        img.style.aspectRatio = w + " / " + h;
+        link.appendChild(img);
+        return link;
       }
 
       // 同じメッセージがすでに画面にあるか（念のため、二重に表示しないようにする）
@@ -1273,6 +1331,147 @@
       document.getElementById("composer").addEventListener("submit", function (e) {
         e.preventDefault(); // ページを読み込み直さないようにする
         sendMessage();
+      });
+
+      // ---- 画像の添付 ----
+      // 送り方は3つ：画像のボタン、入力欄への貼り付け（Ctrl+V）、チャット欄へのドラッグ＆ドロップ。
+      // どれも確認のダイアログを出してから、HTTP で送る（WebSocket は1回 32KB までなので画像は送れない）。
+      // 送った画像は、普通のメッセージと同じく WebSocket で全員に届く（自分の画面にも、そこで出る）
+      var MAX_IMAGE_BYTES = 5 * 1024 * 1024; // images.go の maxImageBytes と同じ値にする
+      var IMAGE_TYPES = ["image/png", "image/jpeg", "image/gif"]; // サーバーが受け付ける種類
+      var imageDialog = document.getElementById("image-dialog");
+      var imagePreview = document.getElementById("image-preview");
+      var imageError = document.getElementById("image-error");
+      var imageSendBtn = document.getElementById("image-send");
+      var imageInput = document.getElementById("image-input");
+      var pendingImage = null; // 確認のダイアログに出している、これから送る画像
+      var previewURL = null;
+
+      // 送る前の確認のダイアログを開く。種類や大きさが合わなければ、開かずに理由を出す
+      function chooseImage(file) {
+        if (IMAGE_TYPES.indexOf(file.type) === -1) {
+          showNotice("PNG、JPEG、GIF の画像だけ送れます");
+          return;
+        }
+        if (file.size > MAX_IMAGE_BYTES) {
+          showNotice("画像は5MBまでです");
+          return;
+        }
+        pendingImage = file;
+        // ファイルをサーバーに送らずに、この画面の中だけで見られる一時的な URL を作ってプレビューに出す
+        if (previewURL) URL.revokeObjectURL(previewURL);
+        previewURL = URL.createObjectURL(file);
+        imagePreview.src = previewURL;
+        imageError.innerText = "";
+        imageSendBtn.disabled = false;
+        imageSendBtn.innerText = "送信";
+        imageDialog.showModal();
+        imageSendBtn.focus(); // Enter ですぐ送れるように
+      }
+
+      function closeImageDialog() {
+        imageDialog.close();
+      }
+
+      // ダイアログが閉じたら（やめる、×、Esc のどれでも）、一時的な URL を片付ける
+      imageDialog.addEventListener("close", function () {
+        pendingImage = null;
+        imagePreview.removeAttribute("src");
+        if (previewURL) {
+          URL.revokeObjectURL(previewURL); // 使い終わった一時的な URL を消して、メモリを返す
+          previewURL = null;
+        }
+        text.focus();
+      });
+
+      imageSendBtn.addEventListener("click", function () {
+        if (!pendingImage) return;
+        // 送信中は押せなくする（二重に送らないように）
+        imageSendBtn.disabled = true;
+        imageSendBtn.innerText = "送信中…";
+        imageError.innerText = "";
+
+        // FormData：フォームと同じ形（multipart/form-data）でファイルを送るための入れ物。
+        // サーバーは image という名前で受け取る
+        var form = new FormData();
+        form.append("image", pendingImage);
+        fetch(window.location.pathname + "/images", { method: "POST", body: form })
+          .then(function (res) {
+            if (res.ok) {
+              closeImageDialog();
+              return;
+            }
+            // サーバーの理由（JSON の error）を出す。JSON でなければ（途中の Cloudflare などが返した場合）決まった文を出す
+            return res
+              .json()
+              .catch(function () {
+                return {};
+              })
+              .then(function (data) {
+                imageError.innerText = data.error || "画像を送れませんでした（" + res.status + "）";
+                imageSendBtn.disabled = false;
+                imageSendBtn.innerText = "送信";
+              });
+          })
+          .catch(function () {
+            imageError.innerText = "画像を送れませんでした。接続を確かめてください";
+            imageSendBtn.disabled = false;
+            imageSendBtn.innerText = "送信";
+          });
+      });
+
+      document.getElementById("image-cancel").addEventListener("click", closeImageDialog);
+      document.getElementById("image-cancel-x").addEventListener("click", closeImageDialog);
+
+      // 画像のボタン → ファイルを選ぶ画面を開く
+      document.getElementById("attach-btn").addEventListener("click", function () {
+        imageInput.click();
+      });
+      imageInput.addEventListener("change", function () {
+        if (imageInput.files.length > 0) chooseImage(imageInput.files[0]);
+        imageInput.value = ""; // 同じファイルをもう一度選んでも change が起きるよう、選んだものを空にする
+      });
+
+      // 入力欄への貼り付け。スクリーンショットをコピーして Ctrl+V したときなど、画像が入っていればそれを送る
+      // （文字だけなら、いつもどおり入力欄に貼り付ける）
+      text.addEventListener("paste", function (e) {
+        var files = e.clipboardData ? e.clipboardData.files : [];
+        if (files.length > 0 && files[0].type.indexOf("image/") === 0) {
+          e.preventDefault(); // 画像のファイル名などが文字として入力欄に入らないようにする
+          chooseImage(files[0]);
+        }
+      });
+
+      // チャット欄へのドラッグ＆ドロップ。ファイルを持って上に来ている間は、枠を出して「ここに落とせる」と伝える
+      var chatMain = document.querySelector(".chat-main");
+      var dragDepth = 0; // 中の要素に出入りするたびに dragenter と dragleave が起きるので、数えて判断する
+      function draggingFiles(e) {
+        return e.dataTransfer && Array.prototype.indexOf.call(e.dataTransfer.types, "Files") !== -1;
+      }
+      chatMain.addEventListener("dragenter", function (e) {
+        if (!draggingFiles(e)) return; // 文字などをドラッグしているときは何もしない
+        e.preventDefault();
+        dragDepth++;
+        chatMain.classList.add("dragging");
+      });
+      chatMain.addEventListener("dragover", function (e) {
+        if (!draggingFiles(e)) return;
+        e.preventDefault(); // これを呼ばないと、ブラウザはドロップを受け付けない（画像をそのタブで開いてしまう）
+      });
+      chatMain.addEventListener("dragleave", function (e) {
+        if (!draggingFiles(e)) return;
+        dragDepth--;
+        if (dragDepth <= 0) {
+          dragDepth = 0;
+          chatMain.classList.remove("dragging");
+        }
+      });
+      chatMain.addEventListener("drop", function (e) {
+        if (!draggingFiles(e)) return;
+        e.preventDefault();
+        dragDepth = 0;
+        chatMain.classList.remove("dragging");
+        if (e.dataTransfer.files.length > 0) chooseImage(e.dataTransfer.files[0]);
       });
 
       // ---- PC のサイドバー ----
