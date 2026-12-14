@@ -53,7 +53,7 @@
 
 ## 進捗（2026-12-08 時点）
 
-- 本番は入力中の知らせの連投制限（2026-12-14）まで反映済み（履歴のページ分け、招待制、部屋名の重複許可、メンバーを外す・抜ける、自動再接続、在室一覧、状況ステータス、自動の離席中、名前の色、PC のレイアウト、詰まりボード、ダークモード、全画面の CSS の版の番号、3列のレイアウト、締切カウントダウン、Cookie の Secure の切り替え、削除した部屋の後始末、プロジェクト名の上限、状況を在室中だけに出す変更、時刻の表示と日付の区切り線、詰まりが複数あるときの状況の修正、部屋一覧の読み直しの改善、GitHub 連携、入力中の知らせの連投制限を含む）。`git log -1` で、本番の `/opt/apps/gochat` と手元が同じか確かめられる
+- 本番は画像の添付（2026-12-14）まで反映済み（履歴のページ分け、招待制、部屋名の重複許可、メンバーを外す・抜ける、自動再接続、在室一覧、状況ステータス、自動の離席中、名前の色、PC のレイアウト、詰まりボード、ダークモード、全画面の CSS の版の番号、3列のレイアウト、締切カウントダウン、Cookie の Secure の切り替え、削除した部屋の後始末、プロジェクト名の上限、状況を在室中だけに出す変更、時刻の表示と日付の区切り線、詰まりが複数あるときの状況の修正、部屋一覧の読み直しの改善、GitHub 連携、入力中の知らせの連投制限、画像の添付を含む）。`git log -1` で、本番の `/opt/apps/gochat` と手元が同じか確かめられる
 - PC によっては SSH の別名 `gochat-server` がない。本番へは `ssh tsutsu@<Tailscale 経由のアドレス>` で直接つなぐ（アドレスは公開リポジトリに書かない）
 - 本番の接続先 URL はまだ古い `https://github.com/tsutsu0423/GoChat`（転送で動いている）
 - PC の再起動後などに Tailscale が "NoState" のままのときは、`tailscale-ipn.exe`（タスクバーのアプリ）を起動すると接続される
@@ -83,7 +83,7 @@
 - デスクトップPC：`scripts/pull-backups.ps1` のコピー（BOM 付き UTF-8）を `D:\Backups\gochat\` に置き、タスクスケジューラ「GoChat DB Backup Pull」で毎日 12:00 とログオン時に実行。未取得のファイルだけを `D:\Backups\gochat\` にコピーし、全期間を残す。ログは `D:\Backups\gochat\pull.log`
   - 接続先は `~/.ssh/config` の別名 `gochat-server`（公開リポジトリにアドレスを書かないため）
 - 復元：ローカルの Docker で復元し、本番と件数が一致することを確認済み。本番での手順は README の「DB の復元」にある（本番では未実行）
-- スクリプトを直したら、サーバーと D ドライブのコピーも差し替える（サーバーへは改行コードを LF にして送る）
+- スクリプトを直したら、サーバーと D ドライブのコピーも差し替える（サーバーへは改行コードを LF にして送る）。2026-12-14 に画像のバックアップ（`gochat_uploads_*.tar`）を足した
 
 ### 1. 見た目と言葉（レイアウト以外は 2026-11-25 完了）
 
@@ -93,7 +93,7 @@
 - **チャット画面（完了）**：タイトルは「プロジェクト名 | DevChat」、見出しにプロジェクト名を表示し、長い名前は「…」で省略
 - **ログイン、登録、ログアウト画面（完了）**：`base.css` と `auth.css` でデザインをそろえた。エラーはフォームの上に出し、入力内容を残す。ログイン失敗は「ユーザー名またはパスワードが違います」に統一。ユーザー名3〜20文字、パスワード8文字以上（72バイトまで）、確認欄あり。登録後は自動ログイン。ログアウトはヘッダーのボタンから POST（`logout.html` は削除）
 - **入力欄（完了）**：`textarea` にして Enter で送信、Shift+Enter で改行（日本語変換中の Enter では送らない）。約10行（211px）まで伸び、それ以上は中でスクロール。`chat.html` の `COMPOSER_MAX_HEIGHT` と `chat.css` の `max-height` を同じ値にする
-- **静的ファイルのキャッシュ**：`/static` に `Cache-Control: no-cache` を付けた。全画面の CSS と JS に `?v=` を付けている（2026-12-11 時点で `base.css?v=8`、`chat.css?v=20`、`home.css?v=5`、`auth.css?v=2`、`theme.js?v=1`）
+- **静的ファイルのキャッシュ**：`/static` に `Cache-Control: no-cache` を付けた。全画面の CSS と JS に `?v=` を付けている（2026-12-14 時点で `base.css?v=8`、`chat.css?v=21`、`home.css?v=5`、`auth.css?v=2`、`theme.js?v=1`）
   - **本番では Cloudflare が `/static` を約1日覚えている**（アプリの `no-cache` が `max-age=78966` に書き換えられ、`cf-cache-status: HIT` で古い版が返る）。CSS や JS を変えたら、そのファイルを読んでいる**全部の画面**で番号を上げる。上げ忘れると、その画面だけ古い見た目になる（2026-12-08、番号なしで読んでいたプロジェクト一覧とログイン画面がダークにならなかった）
   - 確かめ方：`curl -sI https://devchat.ch1w4.com/static/css/base.css?v=8` の `cf-cache-status` と、中身に新しい変更があるか
   - **新しい番号の URL は、本番への反映が終わってから開く**。反映前に開くと、Cloudflare が古い中身をその番号で覚えてしまい、また番号を上げることになる（2026-12-10、`home.css?v=3` で起きて `v=4` に上げた）
@@ -161,6 +161,15 @@
   - 表の名前は `TableName()` で `github_events` にしている（GORM の既定だと `git_hub_events` になる）
   - テスト：`github_test.go`（署名の検証、form 形式、push・PR・CI・ping の読み取り、詳しい内容と上限）。DB なしで動く
   - ローカルでの確かめ方：GitHub から localhost には届かないので、同じ形の JSON を作り、`openssl dgst -sha256 -hmac <secret>` で署名して curl で送る。Windows の Git Bash の curl に日本語を引数で渡すと文字コードが変わり署名が合わないので、本文はファイルにして `--data-binary @file` で送る
+- **画像の添付（2026-12-14 実装）**：`images.go`。ハッカソンではエラーのスクリーンショットを貼る場面が多いため。保存先はサーバーのディスクと本人が決めた（月額0円。R2 や S3 は AWS 検証のときの候補）
+  - 送り方：入力欄の左のボタン、入力欄への貼り付け、チャット欄へのドラッグ＆ドロップ。どれも確認のダイアログ（プレビュー）を出してから `POST /rooms/:id/images`（フォームの `image`）で送る。WebSocket は1回 32KB までなので HTTP にした。保存したら Hub の `broadcast`（`BroadcastMsg.Image`）で、普通のメッセージと同じく Hub の goroutine が DB に保存して配る
+  - DB：`chat_messages` の `kind = "image"` と `image_key`、`image_type`、`image_width`、`image_height`、`image_size`。ファイルは `uploads/<部屋ID>/<image_key>`（32文字の16進数、拡張子なし）。Docker では volume `uploads`（本番は `gochat_uploads`）を `/app/uploads` につなぐ。Dockerfile で持ち主を nonroot（65532）にしたフォルダを作っておき、volume を初めてつなぐときにその持ち主が写る
+  - 上限：1枚 5MB（`chat.html` の `MAX_IMAGE_BYTES` と同じ）、2500万画素、1人2秒に1枚（HTTP のハンドラは同時に動くので、ここだけ mutex の map）、1部屋の合計 300MB
+  - 中身の確認：`image.DecodeConfig` で PNG、JPEG、GIF だけ（SVG は不可）。メタデータは作り直さず部品単位で抜く（PNG は必須と見た目に関わるチャンクだけ残す。JPEG は APP1 の EXIF、COM、APP3〜15 などを捨て、ICC と JFIF と Adobe は残す。向きだけの EXIF を作り直して入れ、向きが 5〜8 なら幅と高さを入れ替える）。GIF はそのまま
+  - 返すとき：メンバーだけ。`Cache-Control: private`（Cloudflare は `.png` などを自動で覚えるため）、`nosniff`、`CSP: sandbox`
+  - 削除：メッセージを消すとファイルも消す。部屋を消すとフォルダごと消す。部屋の削除と入れ違いに届いた画像は Hub が消す
+  - バックアップ：`backup.sh` が `docker compose cp app:/app/uploads -` で tar にする（distroless でも使える）。PC では画像の tar を30日分だけ残す
+  - 表示：長い辺 320px まで。読み込む前から `aspect-ratio` で場所を空け、スクロールがずれないようにしている。押すと別のタブで元の大きさ
 - 戻ったら要約（「決まった方向性」を参照。Amazon Bedrock を使うので、作る前に月額の目安を見積もる）
 - 開発向けのチャット機能：コードブロック（```）の表示、URL のリンク化、メッセージの編集
 - 余力があれば：`@名前` のメンション、部屋一覧の未読数
