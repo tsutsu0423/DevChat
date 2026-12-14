@@ -92,8 +92,17 @@ type ChatMessage struct {
 	Username string // 誰が送ったか（表示用のユーザー名）
 	RoomID   uint   // どの部屋のメッセージか
 	// メッセージの種類。空なら普通のメッセージ、"system" なら詰まりの登録や解決などのお知らせ
-	// （送った人の名前は UserID と Username に入れるが、吹き出しではなくお知らせの見た目で出し、削除はできない）
+	// （送った人の名前は UserID と Username に入れるが、吹き出しではなくお知らせの見た目で出し、削除はできない）。
+	// "image" なら画像（Content は空で、下の Image〜 に画像の情報が入る。images.go）
 	Kind string `gorm:"not null;default:''"`
+
+	// 画像（Kind が "image" のときだけ使う。ほかのメッセージでは空や 0）。
+	// 今までの行にも列が足されるので、Kind と同じく既定値を入れて NULL にならないようにする
+	ImageKey    string `gorm:"not null;default:'';index"` // ファイルの名前（uploads/<部屋ID>/<ImageKey>）。index：画像を読むときにこれで探すため
+	ImageType   string `gorm:"not null;default:''"`       // "image/png" など
+	ImageWidth  int    `gorm:"not null;default:0"`        // 表示したときの幅と高さ（ブラウザが読み込む前に場所を空けておくため）
+	ImageHeight int    `gorm:"not null;default:0"`
+	ImageSize   int64  `gorm:"not null;default:0"` // ファイルの大きさ（部屋ごとの合計の上限を確かめるため）
 }
 
 // Blocker は詰まりボードの1件（「〇〇で詰まっています」）。解決すると ResolvedAt に時刻が入り、ボードの「解決済み」に移る。
