@@ -395,6 +395,9 @@
 
       // 2秒後に stopTyping を送るタイマー（キー入力のたびにリセットする）
       var typingTimer = null;
+      // 最後に typing を送った時刻（ミリ秒）と、打ち続けている間に送り直す間隔
+      var lastTypingSent = 0;
+      var TYPING_RESEND_MS = 1500;
 
       var messagesEl = document.getElementById("messages");
 
@@ -846,6 +849,7 @@
         // 送信したら即座に stopTyping → タイマーが残っていてもキャンセル
         clearTimeout(typingTimer);
         wsSend({ type: "stopTyping" });
+        lastTypingSent = 0; // 次のメッセージを打ち始めたら、すぐ typing を送る
         wsSend({ type: "chat", content: content });
         text.value = "";
         resizeComposer();
@@ -867,14 +871,22 @@
       text.addEventListener("input", function () {
         resizeComposer();
 
-        // typing を送信（サーバーが全員に中継する）
-        wsSend({ type: "typing" });
+        // typing を送信（サーバーが全員に中継する）。
+        // 1文字ごとに送ると、ほかの人の表示は「入力中」のまま変わらないのに、通信だけが何倍にも増える。
+        // そこで、打ち始めに1回送り、打ち続けている間は TYPING_RESEND_MS に1回だけ送り直す
+        // （サーバーも1接続あたり1秒に1回までしか中継しない。hub.go の typingMinInterval）
+        var now = Date.now();
+        if (now - lastTypingSent >= TYPING_RESEND_MS) {
+          wsSend({ type: "typing" });
+          lastTypingSent = now;
+        }
 
         // 既存タイマーをリセットして2秒後に stopTyping を送る
         // キーを打ち続ける限りタイマーは延長され、止まったら2秒後に発火する
         clearTimeout(typingTimer);
         typingTimer = setTimeout(function () {
           wsSend({ type: "stopTyping" });
+          lastTypingSent = 0; // 次に打ち始めたら、すぐ typing を送る
         }, 2000);
       });
 
