@@ -65,6 +65,8 @@ type Hub struct {
 	unregister  chan *Client
 	broadcast   chan BroadcastMsg
 	deleteReq   chan DeleteReq
+	editReq     chan EditReq
+	reactReq    chan ReactReq
 	typingReq   chan TypingReq
 	countReq    chan chan int
 	roomDeleted chan struct{}
@@ -124,6 +126,13 @@ type DirectMsg struct {
 	Msg    []byte
 }
 
+// EditReq は「このメッセージの本文をこう直したい」という依頼（readPump で中身を確かめてから Hub に渡す）
+type EditReq struct {
+	MsgID   uint
+	UserID  uint
+	Content string
+}
+
 // DeleteReq はメッセージ削除リクエストをHubに伝えるためのデータ
 type DeleteReq struct {
 	MsgID  uint
@@ -160,6 +169,8 @@ type Client struct {
 
 	// lastTypingAt: 直近で「入力中」を中継した時刻（レート制限用。readPump だけが触る）
 	lastTypingAt time.Time
+	// lastReactAt: 直近でリアクションを付けたか外した時刻（レート制限用。readPump だけが触る）
+	lastReactAt time.Time
 	// typingShown: 「入力中」を中継して、まだ stopTyping で消していないか（readPump だけが触る）
 	typingShown bool
 
@@ -185,6 +196,8 @@ func newHub(roomID uint) *Hub {
 		unregister:  make(chan *Client),
 		broadcast:   make(chan BroadcastMsg),
 		deleteReq:   make(chan DeleteReq),
+		editReq:     make(chan EditReq),
+		reactReq:    make(chan ReactReq),
 		typingReq:   make(chan TypingReq),
 		countReq:    make(chan chan int),
 		roomDeleted: make(chan struct{}),
@@ -337,6 +350,17 @@ func (h *Hub) run() {
 
 		case req := <-h.deleteReq:
 			h.handleDelete(req)
+
+		case req := <-h.editReq:
+			// 削除された部屋のメッセージは書き換えない
+			if !h.deleted {
+				h.handleEdit(req)
+			}
+
+		case req := <-h.reactReq:
+			if !h.deleted {
+				h.handleReact(req)
+			}
 
 		case req := <-h.typingReq:
 			h.handleTyping(req)
@@ -604,6 +628,7 @@ func loadHistory(roomID, beforeID uint) (msgs []WSMessage, hasMore bool) {
 	for i, m := range rows {
 		msgs[len(rows)-1-i] = chatWireMessage(m)
 	}
+	attachReactions(msgs)
 	return msgs, hasMore
 }
 
@@ -617,6 +642,9 @@ func chatWireMessage(m ChatMessage) WSMessage {
 		Username:  m.Username,
 		Kind:      m.Kind,
 		CreatedAt: formatWireTime(m.CreatedAt),
+	}
+	if m.EditedAt != nil {
+		w.EditedAt = formatWireTime(*m.EditedAt)
 	}
 	if m.Kind == "image" {
 		w.Image = &ImageView{URL: imageURL(m.RoomID, m.ImageKey), Width: m.ImageWidth, Height: m.ImageHeight}
@@ -652,6 +680,7 @@ func missedMessage(roomID, afterID uint) []byte {
 	for i, m := range rows {
 		msgs[i] = chatWireMessage(m)
 	}
+	attachReactions(msgs)
 	b, _ := json.Marshal(WSMessage{Type: "missed", Messages: msgs})
 	return b
 }
@@ -692,12 +721,35 @@ func (h *Hub) handleDelete(req DeleteReq) {
 	}
 
 	db.Delete(&chatMsg)
+	db.Where("message_id = ?", chatMsg.ID).Delete(&MessageReaction{}) // もう見えないので、リアクションも消す
 	// 画像なら、ファイルも消す（行は論理削除で残るが、画像はディスクを使うので残さない）
 	if chatMsg.Kind == "image" {
 		removeImageFile(h.id, chatMsg.ImageKey)
 	}
 
 	msg, _ := json.Marshal(WSMessage{Type: "delete", ID: req.MsgID})
+	h.send(msg)
+}
+
+// handleEdit はメッセージの本文を書き換えて、全員に知らせる。
+// 保存と配信をこの goroutine で順番に行うので、削除や入室時の履歴と入れ違いになることがない
+func (h *Hub) handleEdit(req EditReq) {
+	// 条件をすべて UPDATE の WHERE に書く：送った本人で、この部屋の、普通のメッセージ（お知らせと画像は Kind が空でない）だけ。
+	// 削除したメッセージは GORM が自動で除く。画面では自分のメッセージにしかボタンを出さないが、
+	// 開発者ツールからは他の人のメッセージの ID でも送れるので、必ずここで確かめる
+	now := time.Now()
+	res := db.Model(&ChatMessage{}).
+		Where("id = ? AND user_id = ? AND room_id = ? AND kind = ''", req.MsgID, req.UserID, h.id).
+		Updates(map[string]any{"content": req.Content, "edited_at": now})
+	if res.Error != nil {
+		log.Printf("メッセージを編集できませんでした: %v", res.Error)
+		return
+	}
+	if res.RowsAffected == 0 {
+		return // 条件に合うメッセージがなかった
+	}
+
+	msg, _ := json.Marshal(WSMessage{Type: "edit", ID: req.MsgID, Content: req.Content, EditedAt: formatWireTime(now)})
 	h.send(msg)
 }
 
@@ -739,7 +791,8 @@ func (c *Client) readPump() {
 		}
 
 		switch incoming.Type {
-		case "chat":
+		case "chat", "edit":
+			// edit は送ったメッセージの編集。本文の確認と連投の制限は、新しく送るときと同じ
 			// ブラウザ側でも同じ確認をしているが、ブラウザの確認は開発者ツールで簡単に外せるので、
 			// サーバーでも必ず確認する。受け付けないときは、DBへの保存も全員への配信もしない
 
@@ -758,9 +811,24 @@ func (c *Client) readPump() {
 				continue
 			}
 			c.lastChatAt = time.Now()
+			if incoming.Type == "edit" {
+				c.hub.editReq <- EditReq{MsgID: incoming.ID, UserID: c.userID, Content: incoming.Content}
+				continue
+			}
 			c.hub.broadcast <- BroadcastMsg{Content: incoming.Content, UserID: c.userID, Username: c.username}
 		case "delete":
 			c.hub.deleteReq <- DeleteReq{MsgID: incoming.ID, UserID: c.userID}
+		case "react":
+			// リアクションを付ける、または外す。決まった絵文字以外は黙って無視する（普通の画面からは送られてこない）
+			if !validReaction(incoming.Emoji) {
+				continue
+			}
+			if time.Since(c.lastReactAt) < reactionMinInterval {
+				c.notify("リアクションが速すぎます。少し待ってから押してください")
+				continue
+			}
+			c.lastReactAt = time.Now()
+			c.hub.reactReq <- ReactReq{MsgID: incoming.ID, UserID: c.userID, Emoji: incoming.Emoji}
 		case "typing":
 			// 「入力中」は typingMinInterval に1回まで中継する。超えた分は黙って捨てる
 			// （表示は stopTyping が届くまで残るので、間引いても見た目は変わらない）
