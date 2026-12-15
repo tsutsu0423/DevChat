@@ -95,6 +95,9 @@ type ChatMessage struct {
 	// （送った人の名前は UserID と Username に入れるが、吹き出しではなくお知らせの見た目で出し、削除はできない）。
 	// "image" なら画像（Content は空で、下の Image〜 に画像の情報が入る。images.go）
 	Kind string `gorm:"not null;default:''"`
+	// 最後に編集した時刻。編集していなければ nil（DB では NULL）。画面の「編集済み」に使う。
+	// 前の文は残さず、Content を上書きする（間違えて貼ったパスワードなどを、編集で消せるように）
+	EditedAt *time.Time
 
 	// 画像（Kind が "image" のときだけ使う。ほかのメッセージでは空や 0）。
 	// 今までの行にも列が足されるので、Kind と同じく既定値を入れて NULL にならないようにする
@@ -132,7 +135,7 @@ func initDB() {
 	}
 
 	// structの定義に合わせてDBテーブルを自動作成・更新
-	db.AutoMigrate(&User{}, &Room{}, &ChatMessage{}, &RoomMember{}, &Blocker{}, &GitHubEvent{})
+	db.AutoMigrate(&User{}, &Room{}, &ChatMessage{}, &RoomMember{}, &Blocker{}, &GitHubEvent{}, &MessageReaction{})
 
 	// 以前は部屋名を重複禁止にしていた。上の struct から unique を外しても、
 	// AutoMigrate は DB に残っている制約を消すとは限らないので、ここで消す。
