@@ -42,6 +42,7 @@ type WSMessage struct {
 	Username  string `json:"username,omitempty"`  // 送信者のユーザー名（表示用）
 	Count     int    `json:"count,omitempty"`     // 在室人数（ユーザーの人数。タブの数ではない）
 	CreatedAt string `json:"createdAt,omitempty"` // 投稿時刻（RFC 3339 の UTC。表示の形にするのはブラウザ側）
+	EditedAt  string `json:"editedAt,omitempty"`  // 最後に編集した時刻（形は CreatedAt と同じ）。編集していなければ空
 
 	// 履歴（type が "history" か "olderHistory"）で使う
 	Messages []WSMessage `json:"messages,omitempty"` // 古い順に並んだメッセージ
@@ -63,6 +64,11 @@ type WSMessage struct {
 	Kind string `json:"kind,omitempty"`
 	// 画像（kind が "image" のとき）。URL と、表示する幅と高さ
 	Image *ImageView `json:"image,omitempty"`
+
+	// リアクション（reactions.go）。Reactions は付いているものの一覧（なければ空）、
+	// Emoji はブラウザからの「この絵文字を付けたい、外したい」（type が "react"）で使う
+	Reactions []ReactionView `json:"reactions,omitempty"`
+	Emoji     string         `json:"emoji,omitempty"`
 
 	// 詰まりボードで使う。"blockers" は一覧をまとめて（入室したとき）、"blocker" は1件が増えたか変わったとき
 	Blockers []BlockerView `json:"blockers,omitempty"`
@@ -302,6 +308,7 @@ func main() {
 			db.Where("room_id = ?", room.ID).Delete(&RoomMember{})
 			db.Where("room_id = ?", room.ID).Delete(&Blocker{})
 			db.Where("room_id = ?", room.ID).Delete(&GitHubEvent{})
+			db.Where("room_id = ?", room.ID).Delete(&MessageReaction{})
 			db.Delete(&room)
 			// 画像のファイルも部屋のフォルダごと消す（メッセージは論理削除で行が残るが、画像はディスクを使うので消す）
 			if err := os.RemoveAll(roomImageDir(room.ID)); err != nil {
