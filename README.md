@@ -11,7 +11,9 @@ Go 製のリアルタイムチャットアプリケーションです。部屋�
 - 招待制の部屋：一覧に出て入室できるのはメンバーだけ。作成者がユーザー名で招待し、メンバーを外せる。メンバーは自分から抜けられる
 - 部屋ごとのリアルタイムチャット（WebSocket）
 - チャット履歴の保存と、入室時の履歴表示
-- 自分のメッセージの削除
+- 自分のメッセージの編集と削除（編集すると「編集済み」と付く。前の文は残さない）
+- メッセージへのリアクション（👍 ❤️ 😂 🎉 👀 ✅）。だれが付けたかは、マウスを乗せると出る
+- 操作はメッセージの右クリック（スマホでは長押し、キーボードでは Tab で選んで Enter）で開くメニューにまとめている
 - コードと URL の表示：` ``` ` で囲んだ部分をコードの枠（コピーボタン付き）で表示し、`http://` と `https://` の URL を別のタブで開くリンクにする
 - 画像の添付（PNG、JPEG、GIF。5MB まで）：ボタン、貼り付け（Ctrl+V）、ドラッグ＆ドロップで送れる。送る前に確認のダイアログでプレビューを出す。撮影場所などの情報（EXIF）はサーバーで取り除き、写真の向きだけを残す。押すと元の大きさで別のタブに開く
 - 画面の幅で3段階に切り替える：幅 1200px 以上は3列（左に自分の状況とメンバー、真ん中にチャット、右に締切と「詰まり」「GitHub」のタブ）、900〜1199px は2列（チャットと右のサイドバー。自分の状況とメンバーは「チーム」タブ）、それより狭い画面は1列（在室の帯とダイアログを使う）
@@ -103,6 +105,7 @@ GoChat/
 ├── deadline.go          # 締切の API
 ├── github.go            # GitHub 連携（Webhook の受け取り、署名の検証、裏で処理する goroutine）
 ├── github_test.go       # GitHub 連携のテスト（go test ./...）
+├── reactions.go         # メッセージへのリアクション
 ├── images.go            # 画像の添付（受け取り、中身の確認、メタデータの除去、配信）
 ├── images_test.go       # 画像の確認とメタデータの除去のテスト
 ├── templates/           # HTML（home, chat, login, register）
@@ -224,11 +227,15 @@ docker compose logs -f app
 | サーバー → ブラウザ | `githubEvents` / `githubEvent` | GitHub の通知。入室したときに新しい30件（`githubEvents`）、届くたびに1件（`githubEvent`）。詳しい内容は含めず、行を開いたときに HTTP で読む                                                                             |
 | サーバー → ブラウザ | `presence`                   | 在室一覧（`users`：id、username と、状況を設定していれば status、statusText、statusAt、離席中なら idle）と人数（`count`）。人数はユーザーの人数で、同じ人がタブを複数開いていても1人。入退室と状況の変更のたびに全員に送る |
 | サーバー → ブラウザ | `typing` / `stopTyping`      | だれが入力中か                                                                                                                                                                                                             |
+| サーバー → ブラウザ | `edit`                       | 編集されたメッセージの ID、新しい本文、編集した時刻（`editedAt`。履歴の `chat` にも、編集済みなら付く） |
+| サーバー → ブラウザ | `reactions`                  | リアクションが変わったメッセージの ID と、今のリアクションの一覧（絵文字ごとに、付けた人の ID と名前）。差分ではなく全体を送る。履歴の `chat` にも `reactions` が付く |
 | サーバー → ブラウザ | `delete`                     | 削除されたメッセージの ID                                                                                                                                                                                                  |
 | サーバー → ブラウザ | `error`                      | 送信を受け付けなかった理由（文字数オーバー、連投）。本人にだけ送る                                                                                                                                                         |
 | サーバー → ブラウザ | `roomDeleted`                | 部屋が削除された                                                                                                                                                                                                           |
 | サーバー → ブラウザ | `removed`                    | メンバーから外された、または自分で抜けた（`content` に理由）。このあとサーバーが接続を閉じる                                                                                                                               |
 | ブラウザ → サーバー | `chat`                       | 送信する本文（空白だけは無視、2000文字まで）                                                                                                                                                                               |
+| ブラウザ → サーバー | `edit`                       | 編集したいメッセージの ID と新しい本文。本人の普通のメッセージだけ（画像とお知らせは不可）。文字数と連投の制限は `chat` と同じ |
+| ブラウザ → サーバー | `react`                      | リアクションを付ける。もう付けていれば外す。メッセージの ID と `emoji`（決まった6種類だけ）。1接続あたり0.3秒に1回まで |
 | ブラウザ → サーバー | `delete`                     | 削除したいメッセージの ID                                                                                                                                                                                                  |
 | ブラウザ → サーバー | `typing` / `stopTyping`      | 入力の開始と終了                                                                                                                                                                                                           |
 | ブラウザ → サーバー | `loadOlder`                  | 上にスクロールしたときに送る。`before` の ID より古いメッセージを50件ください                                                                                                                                              |
@@ -237,14 +244,15 @@ docker compose logs -f app
 
 ## データモデル
 
-GORM の `AutoMigrate` が起動時にテーブルを作ります。`room_members`、`blockers`、`github_events` 以外のテーブルには `gorm.Model` の `id`、`created_at`、`updated_at`、`deleted_at` が付きます（削除は論理削除です）。`room_members` は、外したメンバーを再び招待できるよう、行を本当に消します。
+GORM の `AutoMigrate` が起動時にテーブルを作ります。`room_members`、`blockers`、`github_events`、`message_reactions` 以外のテーブルには `gorm.Model` の `id`、`created_at`、`updated_at`、`deleted_at` が付きます（削除は論理削除です）。`room_members` は、外したメンバーを再び招待できるよう、行を本当に消します。
 
 | テーブル        | 主な列                                                                   | 制約                                                    |
 | --------------- | ------------------------------------------------------------------------ | ------------------------------------------------------- |
 | `users`         | `username`、`password`（bcrypt ハッシュ）                                | `username` は一意                                       |
 | `rooms`         | `name`、`created_by`（ユーザー ID）、`deadline`、`webhook_token`、`webhook_secret` | `webhook_token` は一意（未連携は NULL）。名前は重複してよい（招待制のため） |
 | `room_members`  | `room_id`、`user_id`、`created_at`、`status`、`status_text`、`status_at` | (`room_id`, `user_id`) は一意。`user_id` にインデックス |
-| `chat_messages` | `content`、`user_id`、`username`、`room_id`、`kind`（空か `system` か `image`）、`image_key`、`image_type`、`image_width`、`image_height`、`image_size` | 履歴を速く読むためのインデックス（`room_id`, `id`）。`image_key` にインデックス |
+| `chat_messages` | `content`、`user_id`、`username`、`room_id`、`kind`（空か `system` か `image`）、`image_key`、`image_type`、`image_width`、`image_height`、`image_size`、`edited_at`（編集していなければ NULL） | 履歴を速く読むためのインデックス（`room_id`, `id`）。`image_key` にインデックス |
+| `message_reactions` | `message_id`、`user_id`、`emoji`、`room_id`                          | (`message_id`, `user_id`, `emoji`) は一意。`room_id` にインデックス。外すと行を本当に消す |
 | `blockers`      | `room_id`、`user_id`、`title`、`helper_id`、`resolved_at`                | `room_id` にインデックス。削除は行を本当に消す          |
 | `github_events` | `room_id`、`delivery_id`、`kind`、`state`、`repo`、`branch`、`actor`、`title`、`number`、`count`、`url`、`detail`（JSON） | `delivery_id` は一意（同じ通知を二重に保存しない）。`room_id` にインデックス |
 
@@ -259,7 +267,7 @@ flowchart TB
     subgraph Room["部屋ごと"]
         H["Hub.run() goroutine<br/>clients マップを持つ唯一の goroutine"]
     end
-    R -- "register / unregister / broadcast<br/>deleteReq / typingReq / direct" --> H
+    R -- "register / unregister / broadcast<br/>deleteReq / editReq / reactReq / typingReq / direct" --> H
     H -- "send チャネル（バッファ 256）" --> W
     HTTP["HTTP ハンドラ"] -- "countReq / roomDeleted" --> H
 ```
@@ -381,7 +389,7 @@ docker compose start app
 
 | 優先度 | 内容                                                                                               | 場所                  |
 | ------ | -------------------------------------------------------------------------------------------------- | --------------------- |
-| 低     | 再接続したとき、切れていた間に削除されたメッセージは画面に残ったままになる（読み込み直せば消える） | `templates/chat.html` |
+| 低     | 再接続したとき、切れていた間の編集、削除、リアクションは画面に反映されない（読み込み直せば反映される） | `templates/chat.html` |
 | 低     | メッセージの DB 保存を Hub の goroutine で行っているため、DB が遅いと部屋全体が遅くなる            | `hub.go`              |
 
 ## 今後の予定
