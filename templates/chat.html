@@ -7,7 +7,7 @@
     <!-- ?v= は版の番号。番号を変えると、ブラウザは「別のファイル」とみなして必ず読み直す
          （以前の版の CSS を覚えているブラウザでも、新しい CSS が使われるようにするため） -->
     <link rel="stylesheet" href="/static/css/base.css?v=8" />
-    <link rel="stylesheet" href="/static/css/chat.css?v=22" />
+    <link rel="stylesheet" href="/static/css/chat.css?v=23" />
     <!-- ライトとダークを決める。画面が描かれる前に色を決めたいので、body ではなく head で読む -->
     <script src="/static/js/theme.js?v=1"></script>
     <!-- メッセージの本文を、コードの枠や URL のリンクにして表示する -->
@@ -261,6 +261,9 @@
         <p id="idle-note" class="idle-note"></p>
       </div>
     </dialog>
+
+    <!-- メッセージを右クリック（スマホでは長押し）したときのメニュー。中身は JavaScript の openMessageMenu が作る -->
+    <div id="message-menu" class="message-menu" role="menu" aria-label="メッセージの操作" hidden></div>
 
     <!-- 画像を送る前の確認。貼り付けたつもりのない画像（別の画面のスクリーンショットなど）を
          うっかり送らないよう、何を送るかを見せてから送る -->
@@ -576,10 +579,17 @@
         time.innerText = " ・ " + formatTime(m.createdAt);
         time.title = formatFullTime(m.createdAt); // マウスを乗せると正確な日時が出る
         meta.appendChild(time);
+        // 「編集済み」の印。編集されるまでは空にしておく
+        var edited = document.createElement("span");
+        edited.className = "edited-mark";
+        meta.appendChild(edited);
+        showEditedMark(edited, m.editedAt);
         div.appendChild(meta);
 
         var row = document.createElement("div");
         row.className = "bubble-row";
+        // 右クリックができないキーボードだけの操作でも、Tab で選んで Enter でメニューを開けるようにする
+        row.tabIndex = 0;
 
         var bubble = document.createElement("div");
         bubble.className = "bubble";
@@ -591,20 +601,372 @@
         }
         row.appendChild(bubble);
 
-        // 自分のメッセージにだけ削除ボタンを追加する
-        if (isMine) {
-          var btn = document.createElement("button");
-          btn.className = "delete-btn";
-          btn.innerText = "削除";
-          btn.onclick = function () {
-            // 削除リクエストをJSON形式でサーバーに送る
-            wsSend({ type: "delete", id: id });
-          };
-          row.appendChild(btn);
-        }
+        // 編集とコピーで使う、元の文（``` なども含む）。画像には文がないので入れない
+        if (!m.kind) div.messageContent = m.content;
+        div.isMine = isMine;
 
         div.appendChild(row);
+
+        var reactionsEl = document.createElement("div");
+        reactionsEl.className = "reactions";
+        div.appendChild(reactionsEl);
+        showReactions(div, m.reactions);
+        attachMessageMenu(div);
         return div;
+      }
+
+      // ---- リアクション ----
+      // メッセージの下に「👍 2」のように並べる。押すと、自分の分を付けたり外したりできる。
+      // 付いた数は自分では計算せず、サーバーから届く reactions（今の一覧）に置き換える
+
+      // 付けられる絵文字（reactions.go の reactionEmojis と同じにする）
+      var REACTION_EMOJIS = ["👍", "❤️", "😂", "🎉", "👀", "✅"];
+
+      function showReactions(div, reactions) {
+        var box = div.querySelector(".reactions");
+        box.textContent = "";
+        div.myReactions = []; // 自分が付けた絵文字（メニューで印を付けるのに使う）
+        (reactions || []).forEach(function (r) {
+          var mine = r.users.some(function (u) {
+            return u.id === currentUserID;
+          });
+          if (mine) div.myReactions.push(r.emoji);
+          var names = r.users
+            .map(function (u) {
+              return u.id === currentUserID ? "自分" : u.username;
+            })
+            .join("、");
+
+          var btn = document.createElement("button");
+          btn.type = "button";
+          btn.className = "reaction";
+          btn.innerText = r.emoji + " " + r.users.length;
+          btn.title = names; // マウスを乗せると、だれが付けたかが出る
+          btn.setAttribute("aria-label", r.emoji + " " + r.users.length + "人（" + names + "）");
+          btn.setAttribute("aria-pressed", mine); // 自分が付けているか。見た目（枠の色）もこれで変える
+          btn.addEventListener("click", function () {
+            sendReaction(div, r.emoji);
+          });
+          box.appendChild(btn);
+        });
+      }
+
+      function sendReaction(div, emoji) {
+        if (!ws || ws.readyState !== WebSocket.OPEN) {
+          showNotice("接続が切れています。再接続してから押してください");
+          return;
+        }
+        wsSend({ type: "react", id: Number(div.dataset.id), emoji: emoji });
+      }
+
+      // ---- メッセージのメニュー（右クリック、スマホでは長押し）----
+      // 編集と削除をいつも出しておくと、見た目がうるさく、押し間違えやすいので、メニューにまとめている
+
+      var LONG_PRESS_MS = 450; // 長押しとみなす時間
+      var LONG_PRESS_MOVE = 10; // 指がこれより動いたら、長押しではなくスクロールとみなす（px）
+      var menuEl = document.getElementById("message-menu");
+      var menuTarget = null; // メニューを開いているメッセージ（閉じているときは null）
+      var longPressing = false; // 長押しでメニューを開き、まだ指を離していないか（指の小さな揺れで閉じないように）
+
+      // メッセージに、メニューを開く操作を付ける
+      function attachMessageMenu(div) {
+        var hadSelection = false;
+        // 右クリックの前に、このメッセージの文字を選んでいたか。
+        // Mac では右クリックした瞬間に単語が選ばれるので、その前（ボタンを押したとき）に調べておく
+        div.addEventListener("pointerdown", function () {
+          var sel = window.getSelection();
+          hadSelection = !sel.isCollapsed && div.contains(sel.anchorNode);
+        });
+
+        div.addEventListener("contextmenu", function (e) {
+          if (e.target.closest(".edit-form")) return; // 編集中の入力欄では、貼り付けなどのためブラウザのメニューを出す
+          if (touching) {
+            e.preventDefault(); // スマホの長押しは、下の touchstart で数えて開く
+            return;
+          }
+          // 次のときはブラウザのメニューを出す：文字を選んでいる（一部だけコピーしたい）、
+          // リンクの上（リンクのコピーなど）、Shift を押している（検証などを使いたい）
+          if (hadSelection || e.shiftKey || e.target.closest(".message-link")) return;
+          e.preventDefault();
+          openMessageMenu(div, e.clientX, e.clientY);
+        });
+
+        div.querySelector(".bubble-row").addEventListener("keydown", function (e) {
+          if (e.key !== "Enter" || e.target !== e.currentTarget) return; // 中のリンクやボタンでの Enter はそのまま
+          e.preventDefault();
+          var rect = e.currentTarget.getBoundingClientRect();
+          openMessageMenu(div, rect.left, rect.bottom);
+        });
+
+        // 長押し。iPhone の Safari は長押しで contextmenu を起こさないので、自分で時間を数える
+        var touching = false;
+        var opened = false;
+        var timer = null;
+        var startX = 0;
+        var startY = 0;
+        div.addEventListener(
+          "touchstart",
+          function (e) {
+            clearTimeout(timer);
+            opened = false;
+            if (e.touches.length !== 1 || e.target.closest(".edit-form, .reaction")) return;
+            touching = true;
+            startX = e.touches[0].clientX;
+            startY = e.touches[0].clientY;
+            timer = setTimeout(function () {
+              opened = true;
+              longPressing = true;
+              openMessageMenu(div, startX, startY);
+            }, LONG_PRESS_MS);
+          },
+          { passive: true } // スクロールを止めない、とブラウザに伝える（動きがなめらかになる）
+        );
+        div.addEventListener(
+          "touchmove",
+          function (e) {
+            var t = e.touches[0];
+            if (Math.abs(t.clientX - startX) > LONG_PRESS_MOVE || Math.abs(t.clientY - startY) > LONG_PRESS_MOVE) {
+              clearTimeout(timer);
+            }
+          },
+          { passive: true }
+        );
+        div.addEventListener("touchend", function (e) {
+          clearTimeout(timer);
+          touching = false;
+          longPressing = false;
+          // メニューを開いた長押しの指を離したとき、下の画像やリンクが「押された」ことにならないようにする
+          if (opened) e.preventDefault();
+        });
+        div.addEventListener("touchcancel", function () {
+          clearTimeout(timer);
+          touching = false;
+          longPressing = false;
+        });
+      }
+
+      // メニューの中身を作って、(x, y) の位置に開く
+      function openMessageMenu(div, x, y) {
+        menuEl.textContent = "";
+        menuTarget = div;
+
+        var emojis = document.createElement("div");
+        emojis.className = "menu-emojis";
+        REACTION_EMOJIS.forEach(function (emoji) {
+          var btn = addMenuButton(emojis, emoji, "menu-emoji", function () {
+            sendReaction(div, emoji);
+          });
+          var mine = div.myReactions.indexOf(emoji) !== -1;
+          btn.classList.toggle("selected", mine);
+          btn.setAttribute("aria-label", emoji + (mine ? " を外す" : " を付ける"));
+        });
+        menuEl.appendChild(emojis);
+
+        var isText = div.messageContent !== undefined;
+        if (isText) {
+          addMenuButton(menuEl, "コピー", "menu-item", function () {
+            copyMessage(div.messageContent);
+          });
+        }
+        if (div.isMine && isText) {
+          addMenuButton(menuEl, "編集", "menu-item", function () {
+            startEdit(div, Number(div.dataset.id));
+          });
+        }
+        if (div.isMine) {
+          addMenuButton(menuEl, "削除", "menu-item menu-danger", function () {
+            // 削除は元に戻せないので、確かめてから送る
+            if (confirm("このメッセージを削除しますか？元に戻せません。")) {
+              wsSend({ type: "delete", id: Number(div.dataset.id) });
+            }
+          });
+        }
+
+        // 大きさを測るため先に表示し、画面の端からはみ出すときは内側にずらす
+        menuEl.hidden = false;
+        var margin = 8;
+        menuEl.style.left = Math.max(margin, Math.min(x, window.innerWidth - menuEl.offsetWidth - margin)) + "px";
+        menuEl.style.top = Math.max(margin, Math.min(y, window.innerHeight - menuEl.offsetHeight - margin)) + "px";
+        menuEl.querySelector("button").focus({ preventScroll: true });
+      }
+
+      function addMenuButton(parent, label, className, action) {
+        var btn = document.createElement("button");
+        btn.type = "button";
+        btn.className = className;
+        btn.setAttribute("role", "menuitem");
+        btn.innerText = label;
+        btn.addEventListener("click", function () {
+          closeMessageMenu(true);
+          action();
+        });
+        parent.appendChild(btn);
+        return btn;
+      }
+
+      // returnFocus：メニューを開く前のメッセージに、キーボードの位置を戻すか
+      function closeMessageMenu(returnFocus) {
+        if (!menuTarget) return;
+        var div = menuTarget;
+        menuTarget = null;
+        menuEl.hidden = true;
+        if (returnFocus) div.querySelector(".bubble-row").focus({ preventScroll: true });
+      }
+
+      function copyMessage(content) {
+        // navigator.clipboard は https と localhost でだけ使える
+        if (!navigator.clipboard) {
+          showNotice("この画面ではコピーできません");
+          return;
+        }
+        navigator.clipboard.writeText(content).then(
+          function () {
+            showNotice("コピーしました");
+          },
+          function () {
+            showNotice("コピーできませんでした");
+          }
+        );
+      }
+
+      // メニューの外を押した、スクロールした、画面の大きさが変わったときは閉じる。
+      // scroll ではなく wheel と touchmove を見るのは、新しいメッセージが届いて自動で下に動いただけでは閉じないようにするため
+      ["pointerdown", "wheel", "touchmove"].forEach(function (type) {
+        document.addEventListener(
+          type,
+          function (e) {
+            if (!longPressing && !menuEl.contains(e.target)) closeMessageMenu(false);
+          },
+          { passive: true }
+        );
+      });
+      window.addEventListener("resize", function () {
+        closeMessageMenu(false);
+      });
+      menuEl.addEventListener("contextmenu", function (e) {
+        e.preventDefault();
+      });
+      // キーボードでの操作：矢印で移動、Esc か Tab で閉じる（Enter で選ぶのは、ボタンなので最初からできる）
+      menuEl.addEventListener("keydown", function (e) {
+        var step = { ArrowDown: 1, ArrowRight: 1, ArrowUp: -1, ArrowLeft: -1 }[e.key];
+        if (step) {
+          e.preventDefault();
+          var buttons = Array.from(menuEl.querySelectorAll("button"));
+          var next = buttons.indexOf(document.activeElement) + step;
+          buttons[(next + buttons.length) % buttons.length].focus();
+        } else if (e.key === "Escape" || e.key === "Tab") {
+          e.preventDefault();
+          closeMessageMenu(true);
+        }
+      });
+
+      // ---- メッセージの編集 ----
+      // 「編集」を押すと、吹き出しの代わりに入力欄を出す。保存すると WebSocket で edit を送り、
+      // サーバーから全員に届く edit を受け取ったところで（applyEdit）、入力欄を閉じて新しい文にする。
+      // 届くまで閉じないので、断られたとき（送信が速すぎるなど）も、書いた文が消えない
+
+      function showEditedMark(el, editedAt) {
+        if (!editedAt) return;
+        el.innerText = " ・ 編集済み";
+        el.title = formatFullTime(editedAt) + " に編集"; // マウスを乗せると、編集した日時が出る
+      }
+
+      function startEdit(div, id) {
+        if (div.querySelector(".edit-form")) return; // もう開いている
+        var wasAtBottom = isNearBottom();
+
+        var form = document.createElement("form");
+        form.className = "edit-form";
+        var input = document.createElement("textarea");
+        input.className = "edit-input";
+        input.setAttribute("aria-label", "メッセージを編集");
+        input.value = div.messageContent;
+        form.appendChild(input);
+
+        var actions = document.createElement("div");
+        actions.className = "edit-actions";
+        var cancel = document.createElement("button");
+        cancel.type = "button";
+        cancel.className = "edit-cancel";
+        cancel.innerText = "やめる";
+        var save = document.createElement("button");
+        save.type = "submit";
+        save.className = "edit-save";
+        save.innerText = "保存";
+        actions.appendChild(cancel);
+        actions.appendChild(save);
+        form.appendChild(actions);
+
+        // 入力欄の高さを中身に合わせる（上限は chat.css の .edit-input の max-height）
+        function resize() {
+          input.style.height = "auto";
+          input.style.height = input.scrollHeight + 2 + "px"; // 2 は上下の枠線の分
+        }
+
+        cancel.addEventListener("click", function () {
+          closeEdit(div);
+        });
+        input.addEventListener("input", resize);
+        input.addEventListener("keydown", function (e) {
+          if (e.isComposing || e.keyCode === 229) return; // 日本語の変換中の Enter と Esc は、変換のためのもの
+          if (e.key === "Escape") {
+            closeEdit(div);
+          } else if (e.key === "Enter" && !e.shiftKey) {
+            e.preventDefault(); // 改行を入れない（改行は Shift+Enter。送るときの入力欄と同じ）
+            form.requestSubmit();
+          }
+        });
+        form.addEventListener("submit", function (e) {
+          e.preventDefault(); // ページを読み込み直さないようにする
+          submitEdit(div, id, input.value);
+        });
+
+        div.classList.add("editing"); // 吹き出しとボタンを隠す（chat.css）
+        div.appendChild(form);
+        resize();
+        input.focus();
+        input.setSelectionRange(input.value.length, input.value.length); // カーソルを文の最後に置く
+        if (wasAtBottom) scrollToBottom();
+      }
+
+      function closeEdit(div) {
+        var form = div.querySelector(".edit-form");
+        if (form) form.remove();
+        div.classList.remove("editing");
+      }
+
+      function submitEdit(div, id, content) {
+        if (content === div.messageContent) {
+          closeEdit(div); // 何も変えていなければ、送らずに閉じる（「編集済み」も付けない）
+          return;
+        }
+        if (content.trim() === "") {
+          showNotice("空にはできません。消したいときは「削除」を使ってください");
+          return;
+        }
+        if (Array.from(content).length > MAX_MESSAGE_LEN) {
+          showNotice("メッセージは" + MAX_MESSAGE_LEN + "文字以内にしてください");
+          return;
+        }
+        if (!ws || ws.readyState !== WebSocket.OPEN) {
+          showNotice("接続が切れています。再接続してから保存してください");
+          return;
+        }
+        wsSend({ type: "edit", id: id, content: content });
+      }
+
+      // サーバーから届いた編集を、画面のメッセージに反映する
+      function applyEdit(data) {
+        var div = messagesEl.querySelector("[data-id='" + data.id + "']");
+        if (!div) return; // まだ読み込んでいない古いメッセージなら、読み込んだときに新しい文が届く
+        var wasAtBottom = isNearBottom();
+        var bubble = div.querySelector(".bubble");
+        bubble.textContent = ""; // 前の文を消してから、新しい文を入れる
+        renderMessageContent(bubble, data.content);
+        showEditedMark(div.querySelector(".edited-mark"), data.editedAt);
+        if (div.messageContent !== undefined) div.messageContent = data.content;
+        closeEdit(div);
+        if (wasAtBottom) scrollToBottom();
       }
 
       // チャット欄に出す画像の大きさの上限（px）。大きな画像は、縦横の比を保ったままこの中に収まるよう縮める
@@ -781,8 +1143,20 @@
         } else if (data.type === "delete") {
           // data-id属性が一致するDOM要素を探して削除する
           var el = document.querySelector("[data-id='" + data.id + "']");
+          if (el && el === menuTarget) closeMessageMenu(false); // 開いていたメニューも閉じる
           if (el) el.remove();
           updateDateDividers(); // その日のメッセージがなくなったら、区切り線も消す
+
+        } else if (data.type === "edit") {
+          applyEdit(data);
+
+        } else if (data.type === "reactions") {
+          var reacted = messagesEl.querySelector("[data-id='" + data.id + "']");
+          if (reacted) {
+            var atBottom = isNearBottom();
+            showReactions(reacted, data.reactions);
+            if (atBottom) scrollToBottom(); // 一番下を見ていたら、リアクションの分だけ隠れないように合わせ直す
+          }
 
         } else if (data.type === "blockers") {
           // 詰まりボードの一覧（入室したとき、つなぎ直したとき）。今の表示と入れ替える
