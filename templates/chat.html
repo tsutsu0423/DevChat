@@ -7,9 +7,11 @@
     <!-- ?v= は版の番号。番号を変えると、ブラウザは「別のファイル」とみなして必ず読み直す
          （以前の版の CSS を覚えているブラウザでも、新しい CSS が使われるようにするため） -->
     <link rel="stylesheet" href="/static/css/base.css?v=8" />
-    <link rel="stylesheet" href="/static/css/chat.css?v=21" />
+    <link rel="stylesheet" href="/static/css/chat.css?v=22" />
     <!-- ライトとダークを決める。画面が描かれる前に色を決めたいので、body ではなく head で読む -->
     <script src="/static/js/theme.js?v=1"></script>
+    <!-- メッセージの本文を、コードの枠や URL のリンクにして表示する -->
+    <script src="/static/js/message.js?v=1"></script>
   </head>
 
   <!-- data-is-owner：自分がこの部屋の作成者か（"true" か "false"）。JavaScript が読む -->
@@ -585,7 +587,7 @@
           bubble.classList.add("image-bubble");
           bubble.appendChild(createImageEl(m));
         } else {
-          bubble.innerText = m.content;
+          renderMessageContent(bubble, m.content); // コードの枠と URL のリンクを付けて入れる（message.js）
         }
         row.appendChild(bubble);
 
