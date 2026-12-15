@@ -201,6 +201,82 @@ header a:hover {
   border-bottom-right-radius: 4px;
 }
 
+/* 長い1行のコードがあっても、吹き出しがチャット欄からはみ出さないようにする。
+   flex の中の箱は、何も書かないと中身より小さくならないので、min-width: 0 で縮んでよいことにする */
+.bubble-row {
+  max-width: 100%;
+}
+
+.bubble {
+  min-width: 0;
+}
+
+/* 本文の中の URL。自分の吹き出し（青に白）でも相手の吹き出しでも読めるよう、色は周りの文字に合わせて下線で見分ける */
+.message-link {
+  color: inherit;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+  overflow-wrap: anywhere; /* 長い URL は途中で折り返す */
+}
+
+/* ``` で囲んだコード（message.js が作る）。どちらの吹き出しの中でも、同じ背景と文字の色にする */
+.code-block {
+  margin: 6px 0;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--card-bg);
+  color: var(--text);
+  overflow: hidden; /* 中身を角の丸みに合わせて切る */
+}
+
+.code-block:first-child {
+  margin-top: 2px;
+}
+
+.code-block:last-child {
+  margin-bottom: 2px;
+}
+
+.code-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+  padding: 4px 10px;
+  border-bottom: 1px solid var(--border);
+  font-size: 11px;
+}
+
+.code-copy {
+  padding: 2px 4px;
+  border: none;
+  background: none;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+
+.code-copy:hover {
+  text-decoration: underline;
+}
+
+.code-block pre {
+  margin: 0;
+  padding: 8px 10px;
+  max-height: 400px; /* とても長いコードは、枠の中でスクロールする */
+  overflow: auto;
+  white-space: pre; /* 折り返さない（字下げが崩れないように）。長い行は横にスクロールする */
+  word-break: normal;
+  tab-size: 4;
+  font-family: Consolas, Menlo, "Courier New", monospace; /* 文字の幅がそろう書体 */
+  font-size: 12.5px;
+  line-height: 1.5;
+}
+
+.code-block code {
+  font: inherit;
+}
+
 .delete-btn {
   background: none;
   border: none;
